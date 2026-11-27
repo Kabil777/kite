@@ -1,0 +1,289 @@
+/* KITE Native Rust GTK4 Theme */
+
+window,
+window.background {
+    background-color: transparent;
+}
+
+.main-panel {
+    background-color: #232428;
+    border: 2px solid #41434b;
+    border-radius: 8px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+.search-container {
+    background-color: #2a2b30;
+    border-bottom: 1px solid rgba(241, 242, 245, 0.12);
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 14px 18px;
+}
+
+.search-lead-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin-right: 12px;
+}
+
+.search-icon {
+    color: #a1a4af;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 18px;
+}
+
+.search-progress {
+    min-height: 2px;
+    background-color: transparent;
+}
+
+.search-progress-active {
+    background-color: #8fb9ff;
+}
+
+.search-entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: #f1f2f5;
+    font-family: "Adwaita Sans", sans-serif;
+    font-size: 20px;
+    caret-color: #8fb9ff;
+    padding: 0;
+    min-height: 36px;
+}
+
+.search-entry:focus {
+    box-shadow: none;
+    border: none;
+}
+
+.search-entry placeholder {
+    color: #a1a4af;
+}
+
+.results-scroll {
+    background: transparent;
+    border: none;
+}
+
+.results-list {
+    background-color: transparent;
+    padding: 6px 8px;
+}
+
+.section-header-row {
+    background: transparent;
+    padding: 4px 10px;
+    margin-top: 6px;
+    margin-bottom: 2px;
+    min-height: 26px;
+}
+
+.section-header-label {
+    color: rgba(241, 242, 245, 0.5);
+    font-family: "JetBrainsMono Nerd Font", sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+}
+
+.result-row {
+    border-radius: 6px;
+    padding: 4px 12px;
+    margin: 1px 0;
+    min-height: 44px;
+    transition: background-color 80ms ease-out;
+}
+
+.result-row:selected {
+    background-color: #373940;
+}
+
+.result-row:hover:not(:selected) {
+    background-color: rgba(55, 57, 64, 0.35);
+}
+
+.result-icon {
+    margin-right: 10px;
+}
+
+.result-glyph {
+    color: #8fb9ff;
+    font-size: 16px;
+    margin-right: 10px;
+}
+
+.result-title {
+    color: #f1f2f5;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 15px;
+    font-weight: 500;
+}
+
+.result-subtitle {
+    color: #a1a4af;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 13px;
+    margin-left: 8px;
+}
+
+.result-badge {
+    background-color: rgba(241, 242, 245, 0.08);
+    color: rgba(241, 242, 245, 0.65);
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.favorite-badge {
+    background-color: rgba(245, 197, 24, 0.15);
+    color: #f5c518;
+}
+
+.empty-state {
+    color: #a1a4af;
+    font-size: 14px;
+    padding: 32px 16px;
+}
+
+/* Footer styling */
+.footer-bar {
+    border-top: 1px solid rgba(241, 242, 245, 0.12);
+    background-color: rgba(0, 0, 0, 0.2);
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+    padding: 0 16px;
+    min-height: 44px;
+}
+
+.brand-box {
+    margin-right: 8px;
+}
+
+.brand-logo {
+    margin-right: 4px;
+}
+
+.brand-label {
+    color: #8fb9ff;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+.footer-details {
+    color: #a1a4af;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.footer-button {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 3px 6px;
+    transition: background-color 80ms ease-out;
+}
+
+.footer-button:hover {
+    background-color: #373940;
+}
+
+.footer-btn-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: #f1f2f5;
+}
+
+.key-badge {
+    background-color: rgba(241, 242, 245, 0.08);
+    color: rgba(241, 242, 245, 0.85);
+    border-radius: 4px;
+    padding: 2px 5px;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid rgba(241, 242, 245, 0.14);
+}
+
+.footer-divider {
+    background-color: rgba(241, 242, 245, 0.15);
+    min-width: 1px;
+    min-height: 14px;
+    margin: 8px 4px;
+}
+
+/* Action Palette */
+popover,
+popover.action-palette,
+popover.action-palette > contents {
+    background-color: #232428;
+    color: #f1f2f5;
+    border: 1px solid #41434b;
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    padding: 6px;
+    min-width: 320px;
+}
+
+.action-row {
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-height: 34px;
+}
+
+.action-row:selected {
+    background-color: #373940;
+}
+
+.action-search {
+    border-top: 1px solid rgba(241, 242, 245, 0.12);
+    padding: 6px 8px;
+    font-size: 13px;
+    color: #f1f2f5;
+    background: transparent;
+    border-bottom: none;
+    border-left: none;
+    border-right: none;
+}
+
+/* Detail Panel */
+.detail-panel {
+    background-color: rgba(0, 0, 0, 0.18);
+    border-left: 1px solid rgba(241, 242, 245, 0.12);
+    padding: 14px;
+    min-width: 260px;
+}
+
+.detail-picture {
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.detail-title {
+    color: #f1f2f5;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.detail-subtitle {
+    color: #a1a4af;
+    font-size: 12px;
+}
+
+/* Markdown View */
+.markdown-view {
+    background-color: transparent;
+    padding: 12px 16px;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    color: #f1f2f5;
+}
+
+.key-badge.footer-mode-badge {
+    min-width: 14px;
+    font-weight: 700;
+}

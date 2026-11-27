@@ -1,0 +1,12 @@
+pub mod apps;
+pub mod backend;
+pub mod catalog;
+pub mod commands;
+pub mod config;
+pub mod favorites;
+pub mod input_plugin;
+pub mod model;
+pub mod native_plugins;
+pub mod plugin;
+pub mod ranking;
+pub mod watcher;
