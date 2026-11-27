@@ -1,8 +1,0 @@
-{
-  "id": "rust-ranking",
-  "name": "Rust Flea + KITE ranking",
-  "api_version": 2,
-  "role": "ranking",
-  "execution": "child",
-  "command": ["./target/release/kite-flea-ranking"]
-}
