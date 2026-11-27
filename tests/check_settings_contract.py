@@ -48,6 +48,21 @@ def check():
     with patch('main.frontend.settings.QColorDialog.getColor', return_value=QColor(17, 34, 51, 68)):
         editor.editors['color'].parentWidget().findChild(QPushButton).click()
         assert editor.values()['color'] == '11223344'
+    for key, dialog, cancelled, selected, expected in (
+        ('folder', 'QFileDialog.getExistingDirectory', '', '/fixture/repaired', '/fixture/repaired'),
+        ('file', 'QFileDialog.getOpenFileName', ('', ''), ('/fixture/repaired.png', ''), '/fixture/repaired.png'),
+        ('color', 'QColorDialog.getColor', QColor(), QColor(17, 34, 51, 68), '11223344'),
+    ):
+        field = next(field for field in fields if field['key'] == key)
+        repair = SettingsFields([field], {key: 'invalid'})
+        choose = repair.findChild(QPushButton)
+        with patch('main.frontend.settings.' + dialog, return_value=cancelled):
+            choose.click()
+        assert key in repair.invalid and repair.editors[key].text() == 'invalid'
+        with patch('main.frontend.settings.' + dialog, return_value=selected):
+            choose.click()
+        assert repair.values() == {key: expected}
+        repair.deleteLater()
     required = [{'key': 'required', 'label': 'Required', 'type': 'text', 'required': True}]
     validate_fields(required)
     try:

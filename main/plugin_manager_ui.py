@@ -178,6 +178,7 @@ class Marketplace(QObject):
                 editor = SettingsFields(self.config_fields, values, form.fields)
                 form.fields_layout.addWidget(editor)
                 editor.changed.connect(form.mark_dirty)
+                form.bind_fields(writable)
             if form and form.objectName() == form_id:
                 form.dirty = dirty
         if self.page == 'plugin_config' and host.active_form():

@@ -85,12 +85,19 @@ class Form(QScrollArea):
         self.can_submit = can_submit
         self.submit_button.setEnabled(can_submit)
         for field in self.fields.findChildren(QLineEdit):
-            field.textEdited.connect(self.mark_dirty)
-            field.returnPressed.connect(self.submit_button.click)
+            if not field.property('_bound_dirty'):
+                field.setProperty('_bound_dirty', True)
+                field.textEdited.connect(self.mark_dirty)
+                if not field.property('kite_no_submit'):
+                    field.returnPressed.connect(self.submit_button.click)
         for field in self.fields.findChildren(QComboBox):
-            field.activated.connect(self.mark_dirty)
+            if not field.property('_bound_dirty'):
+                field.setProperty('_bound_dirty', True)
+                field.activated.connect(self.mark_dirty)
         for field in self.fields.findChildren(QListWidget):
-            field.itemClicked.connect(self.mark_dirty)
+            if not field.property('_bound_dirty'):
+                field.setProperty('_bound_dirty', True)
+                field.itemClicked.connect(self.mark_dirty)
 
     def set_error(self, text):
         self.error_label.setText(text)

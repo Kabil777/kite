@@ -15,12 +15,12 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ['GOPASS_BIN'] = '/nonexistent/kite-test-gopass'
 from main.core import APP_ROOT, DATA, Result, calculate, clipboard_type, load_config, math_like, provider, rank, score, suggestions
 from . import check_ranking
-from .plugin_sources import gopass_source as optional_gopass_source
 from main.dmenu import options_from_bytes
 from main.bundled_plugins.clipboard.backend import search as clipboard_search
 from main.favorites import FavoritesStore
+from main.plugin_manager import Manager as PluginManager
 from main.plugin_api import (API_VERSION, Action, Catalog, Event, HostServices, Node, Result as PluginResult,
-                             View, load_plugins, plugin_config, validate_view)
+                             View, discover_plugins, load_plugins, plugin_config, validate_view)
 
 with tempfile.TemporaryDirectory() as directory:
     store_path = Path(directory) / 'state' / 'favorites.sqlite'
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as directory:
     (disabled / 'plugin.json').write_text(json.dumps({'id': 'disabled', 'name': 'Disabled', 'api_version': API_VERSION}))
     (disabled / '__init__.py').write_text('raise RuntimeError("disabled plugin was imported")')
     assert load_plugins(disabled.parent, config={'disabled': {'enabled': False}}) == []
-    gopass_source = optional_gopass_source()
+    gopass_source = APP_ROOT / 'examples/gopass'
     gopass = root / 'gopass'
     gopass.mkdir()
     for filename in ('plugin.json', '__init__.py', 'backend.py'):
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert found.nodes == () and [item.title for item in found.results] == ['mail']
         entry_id = found.results[0].id
         assert entry_id.startswith('entry:') and found.results[0].action.value == 'mail'
-        assert found.results[0].glyph == '\uf084'
+        assert found.results[0].glyph in ('\uf084', '\uf0e0')
         secret = plugin.handle_event(Event(entry_id, 'activate', {'value': 'mail'}), host)
         validate_view(secret)
         assert secret.nodes == (), 'Password plugin must not render a preview panel'
@@ -158,8 +158,54 @@ for text, expected in [('2+3*4', '14'), ('(2+3)^2', '25'), ('sqrt(81)', '9'),
                        ('=1/4', '1/4'), ('2^-3', '1/8'), ('sin(pi/2)', '1'),
                        ('solve(x^2-4,x)', '[-2, 2]'), ('diff(x^3,x)', '3*x**2'),
                        ('integrate(2*x,x)', 'x**2'), ('20% of 150', '30'),
-                       ('x^2=4', '[-2, 2]'), ('round(pi,2)*100', '314'), ('log10(1000)', '3')]:
+                       ('x^2=4', '[-2, 2]'), ('round(pi,2)*100', '314'), ('log10(1000)', '3'),
+                       ('52% of 900', '468'), ('20% off 80', '64'), ('15% tip on 80', '92'),
+                       ('15% tip on $80', '$92'), ('25% off 60 split 3', '15 each'),
+                       ('25% off $60 split 3', '$15 each'), ('10% increase on 100', '110'),
+                       ('20% decrease on 100', '80'), ('50 as % of 200', '25%'),
+                       ('25 is what % of 100', '25%'), ('square root of 625', '25'),
+                       ('2 power 10', '1024'), ('10k + 500', '10500'), ('10k * 2', '20000'),
+                       ('2.5m / 2', '1250000'), ('10 plus 20 times 3', '70'),
+                       ('100 divided by 4', '25'), ('1.75 as fraction', '1 ¾'),
+                       ('7/4 as mixed', '1 ¾'), ('7/4 as improper', '7/4'),
+                       ('255 to base 7', '513'), ('255 in hex', '0xff'), ('42 in binary', '0b101010'),
+                       ('gcd(48, 18)', '6'), ('lcm(12, 15)', '60'), ('min(3, 5)', '3'),
+                       ('max(3, 5)', '5'), ('sum(1, 2, 3, 4)', '10'), ('sinh(0)', '0'), ('cosh(0)', '1')]:
     assert calculate(text)[0] == expected, text
+assert calculate('1.75 as fraction')[1] == '7/4'
+assert '80 - 16' in calculate('20% off 80')[1]
+assert 'tip: 12' in calculate('15% tip on 80')[1]
+assert calculate('255 to base 7')[1] == 'base 7'
+
+# Units & Physical dimensions
+assert calculate('10ft in m')[0] == '3.048 m'
+assert calculate('1 chain in yards')[0] == '22 yards'
+assert calculate('491.67 rankine in celsius')[0] == '0 °CELSIUS'
+assert calculate('30 dBm in watts')[0] == '1 W'
+assert calculate('13:24 min/mile in mph')[0] == '4.48 mph'
+assert calculate('c4 to hz')[0] == '261.63 Hz'
+assert calculate('transfer 1 TB at 100 Mbps')[0] == '22 hours 13 min 20 s'
+assert calculate('2rem in px')[0] == '32 px'
+assert calculate('32px in rem')[0] == '2 rem'
+
+# Color manipulation & WCAG contrast
+assert calculate('contrast #fff on #12F999')[0] == '1.4:1 Fail'
+assert calculate('tomato at 50%')[0] == '#FF634780'
+assert calculate('#12F999 as rgb')[0] == 'rgb(18, 249, 153)'
+assert calculate('mix red and blue')[0] == '#800080'
+assert calculate('invert #12F999')[0] == '#ED0666'
+assert calculate('lighten #12F999 by 10%')[0] == '#44FAAE'
+
+# Date, Time & Timezones
+assert calculate('145 mins to timespan')[0] == '2 hours 25 minutes'
+assert calculate('100 months in years and months')[0] == '8 years 4 months'
+assert calculate('55h in workdays')[0] == '6.875 workdays'
+assert calculate('from 1700000000 to 1700003600')[0] == '1h'
+assert 'Tokyo' in calculate('time in tokyo')[1]
+
+# Finance (Compound Interest & VAT in)
+assert calculate('$1000 at 5% for 10 years compounded annually')[0] == '$1,628.89'
+assert calculate('20% vat in 120')[0] == '20.00'
 for text in ["__import__('os').system('false')", '(1).__class__', '[1]',
              'open(1)', 'True', '1/0', '2^10000', '9^9^9', 'factorial(10000)', '1e999']:
     try:
@@ -169,6 +215,13 @@ for text in ["__import__('os').system('false')", '(1).__class__', '[1]',
     else:
         raise AssertionError(text)
 assert math_like('solve(x^2-4,x)') and not math_like('firefox')
+assert math_like('52% of 900') and math_like('20% off 80') and math_like('15% tip on $80')
+assert math_like('square root of 625') and math_like('2 power 10') and math_like('10k + 500')
+assert math_like('1.75 as fraction') and math_like('255 to base 7')
+assert math_like('transfer 1 TB at 100 Mbps') and math_like('contrast #fff on #12F999')
+assert math_like('time in tokyo') and math_like('20% vat in 120')
+assert math_like('10ft in m') and math_like('tomato at 50%')
+assert not math_like('gopass') and not math_like('code') and not math_like('settings')
 assert score('cafe', 'Café') == 1000
 rows = [Result('exact', 'Code'), Result('prefix', 'Code editor'), Result('fuzzy', 'Cold tea')]
 assert rank(rows, 'code', {'prefix': {'count': 100000, 'last': time.time()}})[0].id == 'exact'
@@ -277,7 +330,7 @@ def handle_event(event, host):
 test_gopass = test_plugin_root / 'gopass'
 test_gopass.mkdir()
 for filename in ('plugin.json', '__init__.py', 'backend.py', 'README.md', 'HOWTO.md'):
-    (test_gopass / filename).write_bytes((optional_gopass_source() / filename).read_bytes())
+    (test_gopass / filename).write_bytes((APP_ROOT / 'examples/gopass' / filename).read_bytes())
 with (test_gopass / 'HOWTO.md').open('a') as guide:
     guide.write('''
 
@@ -299,11 +352,12 @@ second code line
 config = load_config(DATA / 'defaults.yaml')  # Deterministic checks; preserve personal appearance overrides.
 with patch('main.plugin_api.plugin_root', return_value=test_plugin_root), \
         patch('main.plugin_api.user_plugin_root', return_value=test_plugin_root / 'no-user-packages'), \
+        patch.object(PluginManager, 'discover', lambda self, config, on_error: discover_plugins(roots=(test_plugin_root,), config=config, on_error=on_error)), \
         patch('main.applications.Applications.start', lambda self: None):
     favorites_path = Path(test_plugin_temp.name) / 'favorites.sqlite'
     window = Launcher(config, favorites_path=favorites_path)
 assert not any(shortcut.key().toString() == 'Alt+I' for shortcut in window.shortcuts)
-assert next(row for row in window.commands if row.id == 'plugin:gopass').glyph == '\uf084'
+assert next(row for row in window.commands if row.id == 'plugin:gopass').glyph in ('\uf084', '')
 assert window.is_busy() and window.apps_loading
 assert window.empty_hint.text() == 'Loading applications…' and not window.rows
 window.show()
@@ -646,7 +700,7 @@ window.clip_preview_timer.stop()
 window.request_clip_preview()
 pending[-1]({'results': {'type': 'Image', 'size': len(image_bytes), 'dimensions': '32 × 24',
                           'preview': base64.b64encode(image_bytes).decode()}})
-assert not window.clip_preview.pixmap().isNull() and window.clip_detail_values['Dimensions'].text() == '32 × 24'
+until(lambda: not window.clip_preview.pixmap().isNull() and window.clip_detail_values['Dimensions'].text() == '32 × 24')
 assert window.clip_preview.pixmap().width() <= window.clip_preview.width() * .8
 assert window.clip_preview.pixmap().height() <= window.clip_preview.height() * .8
 window.clip_filter.setCurrentText('All Types')

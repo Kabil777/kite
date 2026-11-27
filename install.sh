@@ -5,14 +5,12 @@ set -euo pipefail
 fail() { printf 'KITE: %s\n' "$*" >&2; exit 1; }
 repo=''
 link_examples=()
-python_only=false
 while (($#)); do
     case "$1" in
         --repo) repo=${2:?--repo requires a Git URL}; shift 2 ;;
-        --python-only) python_only=true; shift ;;
         --link-example) link_examples+=("${2:?--link-example requires an example ID}"); shift 2 ;;
         -h|--help)
-            printf 'Usage: bash install.sh [--repo HTTPS_OR_SSH_GIT_URL] [--python-only] [--link-example ID]\n'
+            printf 'Usage: bash install.sh [--repo HTTPS_OR_SSH_GIT_URL] [--link-example ID]\n'
             exit 0 ;;
         *) fail "Unknown argument: $1" ;;
     esac
@@ -57,17 +55,13 @@ if [[ "$source_dir" != "$app" ]]; then
     tar -C "$source_dir" --exclude='./.git' --exclude='./.venv' \
         --exclude='./plugins' --exclude='./plugin-packages' --exclude='./.plugin-staging' \
         --exclude='./plugin-backups' --exclude='./.plugin-backup.*' \
-        --exclude='./.memsearch' --exclude='./.ruff_cache' --exclude='./native' --exclude='./native-assets.json' \
-        --exclude='./.native-backups' --exclude='target' --exclude='__pycache__' -cf - . \
+        --exclude='./.memsearch' --exclude='__pycache__' -cf - . \
         | tar -C "$app" -xf -
 fi
 mkdir -p "$app/plugins"
 for example in "${link_examples[@]}"; do
     package="$source_dir/examples/$example"
-    [[ -f "$package/plugin.json" ]] || fail "Not a plugin package: $example"
-    (cd -- "$source_dir" && "$python" -B -c \
-        'from pathlib import Path; import sys; from main.plugin_api import _read_manifest; _read_manifest(Path(sys.argv[1]))' \
-        "$package") || fail "Invalid plugin package: $example"
+    [[ -f "$package/plugin.json" && -f "$package/__init__.py" ]] || fail "Not a plugin package: $example"
     package=$(cd -- "$package" && pwd -P)
     destination="$app/plugins/$example"
     if [[ -L "$destination" && $(readlink -f -- "$destination") == "$package" ]]; then
@@ -91,17 +85,41 @@ fi
 if [[ ! -x "$app/.venv/bin/python" ]]; then
     uv venv --python "$python" --system-site-packages "$app/.venv"
 fi
-uv sync --project "$app" --locked --compile-bytecode --python "$python"
+uv sync --project "$app" --locked --python "$python"
 "$app/.venv/bin/python" -c 'from gi.repository import Gio' \
     || fail 'Install system PyGObject/Gio and create .venv using uv venv --system-site-packages'
 
-if [[ "$python_only" == false ]]; then
-    (cd -- "$app" && "$app/.venv/bin/python" -B -m main.native_release --source "$source_dir" --app "$app") \
-        || fail 'Prebuilt native setup did not finish. Review the error or use --python-only to skip it.'
+# Build fast sub-millisecond C IPC client
+mkdir -p "$app/bin"
+cc_bin=""
+for compiler in cc gcc clang; do
+    if command -v "$compiler" >/dev/null; then
+        cc_bin="$compiler"
+        break
+    fi
+done
+if [[ -n "$cc_bin" && -f "$source_dir/bin/kite-send.c" ]]; then
+    "$cc_bin" -O3 -Wall -Wextra "$source_dir/bin/kite-send.c" -o "$app/bin/kite-send" 2>/dev/null || true
+    chmod +x "$app/bin/kite-send" 2>/dev/null || true
+elif [[ -f "$source_dir/bin/kite-send" ]]; then
+    cp "$source_dir/bin/kite-send" "$app/bin/kite-send"
+    chmod +x "$app/bin/kite-send" 2>/dev/null || true
 fi
 
-printf '#!/usr/bin/env bash\nunset QT_QPA_PLATFORM_PLUGIN_PATH QT_PLUGIN_PATH\nexport LC_ALL=C.UTF-8\nexec %q %q "$@"\n' \
-    "$app/.venv/bin/python" "$app/main.py" > "$bin/kite"
+cat > "$bin/kite" <<EOF
+#!/usr/bin/env bash
+unset QT_QPA_PLATFORM_PLUGIN_PATH QT_PLUGIN_PATH
+export LC_ALL=C.UTF-8
+
+# Fast path: if daemon is running and not a daemon/dmenu/plugin/query command, send IPC in ~1-2ms
+if [ "\$1" != "--daemon" ] && [ "\$1" != "--dmenu" ] && [ "\$1" != "plugins" ] && [ "\$1" != "query" ]; then
+    if "$app/bin/kite-send" "\$@" 2>/dev/null; then
+        exit 0
+    fi
+fi
+
+exec "$app/.venv/bin/python" "$app/main.py" "\$@"
+EOF
 chmod +x "$bin/kite"
 cat > "$data/applications/kite.desktop" <<EOF
 [Desktop Entry]
@@ -137,4 +155,36 @@ fi
 if command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -f -t "$data/icons/hicolor" || true
 fi
+
+# Set up resident daemon systemd user service
+systemd_user_dir="${XDG_CONFIG_HOME:-"$HOME/.config"}/systemd/user"
+mkdir -p "$systemd_user_dir"
+cat > "$systemd_user_dir/kite.service" <<EOF
+[Unit]
+Description=KITE Application Launcher Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=LC_ALL=C.UTF-8
+ExecStart=$app/.venv/bin/python $app/main.py --daemon
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+
+if command -v systemctl >/dev/null && systemctl --user is-system-running >/dev/null 2>&1; then
+    systemctl --user daemon-reload 2>/dev/null || true
+    systemctl --user enable --now kite.service 2>/dev/null || true
+fi
+
+# Hyprland autostart integration
+hypr_scripts="${XDG_CONFIG_HOME:-"$HOME/.config"}/hypr/hyprscripts.conf"
+if [[ -f "$hypr_scripts" ]] && ! grep -q "kite --daemon" "$hypr_scripts"; then
+    echo "exec-once = kite --daemon" >> "$hypr_scripts"
+fi
+
 printf 'KITE installed: %s\nConfiguration preserved: %s\nRun: %s\n' "$app" "$config/config.yaml" "$bin/kite"

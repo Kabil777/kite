@@ -1,18 +1,17 @@
 # KITE
 
-A keyboard-friendly Linux launcher for apps, calculations, emoji, clipboard history and open windows.
+A keyboard-friendly Linux launcher for apps, calculations, emoji, clipboard history and open windows. Add your own tools with plugins—in Python or another language.
 
 ![KITE application search](assets/screenshots/preview-apps.png)
 
-## Setup with uv
+## Getting started
 
-### 1. Install system dependencies
+### Setup with uv
 
-You need **system Python 3.14+**, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), PyGObject/Gio and `xdg-utils`.
+Requires **system Python 3.14+**, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), PyGObject/Gio and native Qt display libraries. The installer supplies PySide6/Qt.
 
-**Qt is required.** The installer supplies **PySide6-Essentials and its bundled Qt libraries/platform plugins** through uv. Your system still needs the native display, keyboard, font, D-Bus and OpenGL/EGL libraries used by Qt.
-
-On **Arch Linux / Manjaro**, install the basics and those Qt runtime dependencies:
+<details>
+<summary>Install prerequisites on Arch Linux / Manjaro</summary>
 
 ```sh
 sudo pacman -S --needed python python-gobject git uv xdg-utils \
@@ -20,73 +19,89 @@ sudo pacman -S --needed python python-gobject git uv xdg-utils \
   xcb-util-keysyms wayland fontconfig dbus
 ```
 
-On other distributions, install the equivalent Gio and Qt display-runtime libraries and confirm your system Python is 3.14 or newer. A separate system PySide package is not needed; uv installs the pinned version.
+</details>
 
-### 2. Install KITE
+On other distributions, install the equivalent packages. See [development setup](docs/development.md#get-a-working-checkout) for Python/Gio environment requirements.
 
 ```sh
 git clone https://github.com/Kabil777/kite.git
 cd kite
 bash install.sh
-```
-
-Run the installer as your normal user, **not with sudo**. It creates the Python environment, `~/.local/bin/kite` and a desktop-menu entry. It downloads and verifies the matching **precompiled Rust helper**—no Cargo or Rust compiler needed. Existing settings and plugin overrides are preserved.
-
-You can also download a matching [application release archive](https://github.com/Kabil777/kite/releases/latest), extract it and run `bash install.sh` inside; its native helper is already included. For unsupported/offline native setups, use `bash install.sh --python-only`.
-
-### 3. Open it
-
-```sh
 ~/.local/bin/kite
 ```
 
-Type an app name, choose a result with **↑ / ↓**, and press **Enter**. **Escape** goes back or closes the main window. **Ctrl+K** opens Actions; **Ctrl+?** opens help.
+Install as your normal user, **not with sudo**; settings/plugins are preserved. Supported x86-64/ARM64 systems get a verified precompiled Rust helper—no compiler needed. `bash install.sh --python-only` skips it.
 
-Bind `~/.local/bin/kite` to your preferred shortcut in your desktop's keyboard settings. Running it again toggles the existing window closed.
+Type an app name, use **↑ / ↓**, then **Enter**. **Escape** goes back or closes; **Ctrl+K** opens Actions. Bind `~/.local/bin/kite` to a desktop shortcut. [More shortcuts and troubleshooting →](docs/howto.md)
 
-## Optional features
-
-| Feature | What to add |
-| --- | --- |
-| Copy on Wayland | `wl-clipboard` |
-| Copy on X11 | `xclip`, or text-only `xsel` |
-| Clipboard history | Separately install [cliphist and its watcher](docs/clipboard.md#clipboard-history-is-separate); it is not included by default |
-| Window switching | The [helper for your desktop](docs/desktop.md) |
-| Rust search | Precompiled helper included on supported Linux x86-64/ARM64; [select the engine](examples/rust-ranking/HOWTO.md) |
-| Extra plugins | Browse the [plugin registry](https://github.com/Kabil777/kite_plugins) and follow the plugin's README |
-
-**Third-party tool plugins are opt-in.** For example, [Passwords/Gopass](https://github.com/Kabil777/kite_plugins/tree/main/plugins/gopass) is a separate, opt-in package—not part of the KITE installation.
-
-To browse marketplace releases, use **Plugin marketplace → Configure** with:
+## How it works
 
 ```text
-https://raw.githubusercontent.com/Kabil777/kite_plugins/main/index.json
+User → Python/Qt frontend
+              ↕
+         KITE runtime
+              ↕ JSON-RPC (stdin/stdout)
+         Plugin backend
+         Python / JavaScript / Rust / Go / …
 ```
 
-The marketplace catalog is currently empty; source-install instructions are listed in the registry. Review plugin code and requirements before enabling it.
+- **Frontend:** shared Qt components draw results, forms and previews. Plugins do not build separate windows. [Components →](docs/frontend.md)
+- **Core/runtime:** coordinates search, built-in providers, plugin discovery and worker lifetime. [Architecture →](docs/core.md)
+- **Plugin backend:** searches data or calls external tools, then returns a view or notification.
 
-## Settings and help
+### How plugins communicate
 
-Settings are in `~/.config/kite/config.yaml`. You can keep the defaults; see [settings](docs/settings.md) only when you want to customize something.
+For tool plugins, KITE sends `initialize`, then `search` or `handle_event`. Workers reply with structured results, UI descriptions or notifications using **newline-delimited JSON-RPC on stdin/stdout**; logs go to stderr. Python's adapter handles this loop. Other languages implement it, including cancellation/shutdown.
 
-- [User guide](docs/howto.md): tools, shortcuts and everyday troubleshooting.
-- [Copy and paste](docs/clipboard.md): clipboard backends and history setup.
-- [Development](docs/development.md): source setup and test commands.
-- [Plugin authors](docs/plugins.md): API details and custom tools.
+The host validates replies and discards stale responses. Tools normally need systemd user sessions and cgroup v2; direct-child rankers have [separate requirements](docs/plugin-protocol.md#cancellation-lifecycle-and-trust). **Containment is not a permission sandbox:** plugins retain your user's privileges.
 
-## Update
+## Create a plugin
 
-Close KITE, return to your checkout, then run:
+### Python
 
-```sh
-git pull --ff-only
-bash install.sh
+Create `~/.config/kite/plugin/hello/` with two files.
+
+**`plugin.json`**
+
+```json
+{
+  "id": "hello",
+  "name": "Hello",
+  "api_version": 2,
+  "entry": "__init__.py"
+}
 ```
 
-## If it does not start
+**`__init__.py`**
 
-- **Qt says the `xcb` platform plugin cannot load:** install the Qt runtime packages above, especially `xcb-util-cursor`, `xcb-util-wm`, `xcb-util-keysyms` and `libxkbcommon-x11` on Arch/Manjaro.
-- **Python cannot import `gi`:** install matching system PyGObject/Gio bindings. The environment must use system Python with system site-packages; see [development setup](docs/development.md#get-a-working-checkout).
-- **Copy fails:** install the copy tool for your session; see [clipboard setup](docs/clipboard.md).
+```python
+from plugin_api import Action, Result, View
 
-[Icon credits](assets/icons/README.md) · [Architecture](docs/core.md) · [Extension reference](docs/extensions.md) · [Rust matcher license/provenance](examples/rust-ranking/PROVENANCE.md)
+
+def search(query, host):
+    return View(results=(Result(
+        'greeting', 'Copy greeting',
+        action=Action('copy', query or 'Hello from KITE'),
+    ),))
+```
+
+Restart KITE and open **Hello**. Enter copies the greeting. Add `handle_event(event, host)` for interactive forms/actions. [Python guide →](docs/plugins.md)
+
+### JavaScript, Rust, Go and other languages
+
+Replace `entry` with `"command": ["node", "backend.mjs"]` for Node.js, or `"command": ["./backend"]` for a compiled Rust/Go program. Never declare both. Supply required runtimes/binaries yourself.
+
+Implement the [worker protocol](docs/plugin-protocol.md) and return the same UI descriptions. See the working [Node tool](examples/node-tool/) and [Rust ranker](examples/rust-ranking/). Native Settings come from [manifest fields](docs/plugin-settings.md), not custom UI code.
+
+## Optional features and settings
+
+- **Clipboard:** `wl-clipboard` on Wayland; `xclip` on X11. History also needs [cliphist and its watcher](docs/clipboard.md).
+- **Window switching:** install the [helper for your desktop](docs/desktop.md).
+- **Extra plugins:** follow each package's guide in the [registry](https://github.com/Kabil777/kite_plugins). Third-party plugins, including Gopass, are opt-in; the marketplace release catalog is currently empty.
+- **Settings:** `~/.config/kite/config.yaml`; defaults work without copying the whole file. [Settings guide →](docs/settings.md)
+
+## Update or contribute
+
+Close KITE, then run `git pull --ff-only` and `bash install.sh` from your checkout. [Release archives](https://github.com/Kabil777/kite/releases/latest) are also available.
+
+[Development and tests](docs/development.md) · [Plugin publishing](catalog/README.md) · [Icon credits](assets/icons/README.md) · [Rust licenses/provenance](examples/rust-ranking/PROVENANCE.md)

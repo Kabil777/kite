@@ -50,7 +50,9 @@ def paint_icon(painter, rect, glyph, name, size=19):
 
 
 def plugin_icon(identifier, glyph=''):
-    # ponytail: one known mascot, not a new manifest/artwork registry.
+    asset_path = Path(__file__).resolve().parents[2] / f'assets/icons/{identifier}.png'
+    if asset_path.exists():
+        return str(asset_path), ''
     if identifier == 'gopass':
         return str(Path(__file__).resolve().parents[2] / 'assets/icons/gopass.png'), ''
     return 'application-x-executable', glyph or '\uf1b3'
@@ -70,10 +72,13 @@ def hex_color(text):
     return color
 
 
+@lru_cache(maxsize=512)
 def themed_icon(name, fallback='application-x-executable'):
     icon = QIcon(name) if name.startswith('/') else QIcon.fromTheme(name)
-    # A theme entry can exist but point at a broken link or unsupported image.
-    if icon.pixmap(32, 32).isNull():
+    # Do not rasterize every application icon while the first screen is being built.
+    # isNull() is sufficient for theme lookup failures; absolute artwork still gets
+    # the stronger probe because it may point at a broken or unsupported file.
+    if icon.isNull() or name.startswith('/') and icon.pixmap(32, 32).isNull():
         icon = QIcon.fromTheme(fallback)
     return icon if not icon.isNull() else QApplication.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon)
 

@@ -237,3 +237,7 @@ __marimo__/
 
 # The website is a separate, paused project.
 /website/
+/bin/kite-send
+/target
+/qt/build
+qt/build/

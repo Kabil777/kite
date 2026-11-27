@@ -96,6 +96,17 @@ def check():
             assert 'Coast' in window.catalog_detail.caption.text()
             assert len(window.image_loader.pending) <= 64 and len(window.image_loader.running) <= 2
             assert window.image_loader.cache_bytes <= 32 * 1024 * 1024
+            window.setFixedSize(560, 500)
+            window.render()
+            yield 'small gallery layout', lambda: window.content_splitter.orientation() == Qt.Orientation.Vertical and window.catalog_preview_ready == window.catalog_preview_key
+            assert not window.catalog_detail.quick_box.isVisible()
+            window.catalog_detail.toggle_options()
+            assert window.catalog_detail.options.isVisible()
+            window.catalog_detail.toggle_options()
+            window.setFixedSize(750, 520)
+            window.render()
+            yield 'wide gallery layout', lambda: window.content_splitter.orientation() == Qt.Orientation.Horizontal and window.catalog_preview_ready == window.catalog_preview_key
+            assert window.catalog_detail.quick_box.isVisible()
             shots = os.environ.get('KITE_UI_SHOTS')
             if shots:
                 target = Path(shots)

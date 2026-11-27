@@ -1,0 +1,8 @@
+{
+  "id": "gopass",
+  "name": "Passwords",
+  "api_version": 2,
+  "entry": "__init__.py",
+  "glyph": "\uf084",
+  "configuration": [{"key":"store","label":"Mount alias","type":"text","default":"","group":"Password Store","placeholder":"All stores (leave blank)","help":"Specific mounted store to search. Leave blank to search all mounted password stores."}]
+}

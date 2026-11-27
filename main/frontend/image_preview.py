@@ -69,9 +69,9 @@ class ImagePreview(QLabel):
         self._fit()
         return True
 
-    def set_image(self, image):
+    def set_image(self, image, fill=False):
         self._source = QPixmap.fromImage(image)
-        self._fill_area = True
+        self._fill_area = fill
         self._fit()
 
     def setPixmap(self, pixmap):

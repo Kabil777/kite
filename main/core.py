@@ -17,6 +17,16 @@ import tokenize
 
 import yaml
 from .ranking import rank, score, transliterate
+from .calculator import (
+    EXTENDED_MATH_FUNCTIONS,
+    CIRCULAR_TRIG_FUNCTIONS,
+    INVERSE_TRIG_FUNCTIONS,
+    ALL_TRIG_FUNCTIONS,
+    HYPERBOLIC_FUNCTIONS,
+    get_extended_functions,
+    evaluate_natural_query,
+    preprocess_natural_math,
+)
 
 DATA = Path(__file__).resolve().parent
 APP_ROOT = DATA.parent
@@ -161,10 +171,11 @@ def load_config(path=CONFIG):
     return defaults
 
 
-MATH_FUNCTIONS = ('sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'log10', 'log', 'ln',
-                  'exp', 'abs', 'round', 'floor', 'ceil', 'factorial', 'solve', 'diff',
-                  'integrate', 'limit', 'simplify', 'factor', 'expand')
-TRIG_FUNCTIONS = ('sin', 'cos', 'tan', 'asin', 'acos', 'atan')
+BASE_MATH_FUNCTIONS = ('sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'log10', 'log', 'ln',
+                       'exp', 'abs', 'round', 'floor', 'ceil', 'factorial', 'solve', 'diff',
+                       'integrate', 'limit', 'simplify', 'factor', 'expand')
+MATH_FUNCTIONS = tuple(dict.fromkeys(BASE_MATH_FUNCTIONS + EXTENDED_MATH_FUNCTIONS))
+TRIG_FUNCTIONS = ALL_TRIG_FUNCTIONS
 
 
 class IncompleteMathInput(ValueError):
@@ -173,11 +184,42 @@ class IncompleteMathInput(ValueError):
 
 def math_like(query):
     query = query.strip()
+    q_low = query.lower()
     return bool(query.startswith('=') or re.search(r'\d\s*[-+*/^%=×÷]|[-+*/^%=×÷]\s*\d', query)
                 or re.match(r'(?:' + '|'.join(MATH_FUNCTIONS) + r')(?=\s|\(|$)', query)
                 or re.search(r'\b[xyzt]\s*[-+*/^=]|\d\s*(?:pi|tau|[eixyzt])\b|\d\s*\(', query)
                 or re.search(r'\d\s+(?:' + '|'.join(MATH_FUNCTIONS) + r')(?=\s|\(|$)', query)
-                or re.fullmatch(r'(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|pi|e|tau|i', query))
+                or re.fullmatch(r'(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|pi|e|tau|i', query)
+                or re.search(r'\b(?:square\s+root|sqrt\s+of|cube\s+root|cbrt\s+of)\b', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?\s*(?:%|\s*percent)?\s*(?:of|off|tip|discount|increase|decrease|tax|vat)\b', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?\s*(?:tip\s+on|discount\s+on)\b', query, re.I)
+                or re.search(r'\b(?:as\s+(?:a\s+)?%|is\s+what\s+(?:%|percent)|what\s+(?:%|percent)\s+of)\b', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?\s+(?:plus|minus|times|multiplied\s+by|divided\s+by|modulo|mod|over|power|to\s+the\s+power(?:\s+of)?)\s+\d', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?[kmbtKMBT]\s*[-+*/^%=×÷]|[-+*/^%=×÷]\s*\d+(?:\.\d+)?[kmbtKMBT]\b', query)
+                or re.search(r'[\$€£¥₹₽₩₪₫]\s*\d+', query)
+                or re.search(r'\b(?:as\s+(?:mixed\s+|improper\s+)?fraction|as\s+mixed|as\s+improper)\b', query, re.I)
+                or re.search(r'\b(?:to|in)\s+base\s+\d+\b', query, re.I)
+                or re.search(r'\b(?:to|in)\s+(?:hex|binary|octal)\b', query, re.I)
+                or re.search(r'\bround\s+.*\s+to\s+(?:\d+\s+places?|nearest)', query, re.I)
+                or re.search(r'\b(?:split\s+(?:between\s+|by\s+)?|between\s+)\d+\b', query, re.I)
+                # Colors
+                or re.match(r'^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$', query)
+                or re.search(r'\b(?:contrast\s+.*?\s+on|at\s+\d+(?:\.\d+)?%\s*$|lighten|darken|saturate|desaturate|invert|complementary|mix\s+.*?\s+and|as\s+(?:rgb|rgba|hex|hsl|hsla|oklch|cmyk))\b', query, re.I)
+                or re.search(r'\b(?:hue|saturation|lightness|luminance)\s+of\b', query, re.I)
+                # Units & Transfers
+                or re.search(r'\b(?:transfer\s+.*?\s+at|\d+:\d+\s*min/mile|\d+\s*(?:rem|px)\s+in\s+(?:rem|px)|\d+\s*[\'′]\s*\d+)\b', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?\s*[a-zA-Z°\'\"/]+\s+(?:in|to|as)\s+[a-zA-Z°\'\"/]+\b', query, re.I)
+                or re.search(r'\b[a-gA-G][#b]?-?\d+\s+to\s+hz\b', query, re.I)
+                # Dates, Times & Timezones
+                or q_low in ('now', 'today', 'tomorrow', 'yesterday', 'time')
+                or re.search(r'\b(?:time\s+in|time\s+diff|diff)\s+[a-zA-Z]', query, re.I)
+                or re.search(r'\b\d+(?::\d+)?\s*(?:am|pm)?\s+[a-zA-Z]+\s+in\s+[a-zA-Z]', query, re.I)
+                or re.search(r'\b(?:days\s+(?:until|since|left)|workdays\s+left|workhours\s+in|\d+h\s+in\s+workdays|week\s+\d+\s+\d{4})\b', query, re.I)
+                or re.search(r'\b(?:to\s+timespan|to\s+mixed|\d+\s+months\s+in\s+years|from\s+\d{9,10}\s+to\s+\d{9,10})\b', query, re.I)
+                or re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$', query)
+                # Finance (Compound Interest & VAT in)
+                or re.search(r'\bat\s+\d+(?:\.\d+)?%\s+for\s+\d+', query, re.I)
+                or re.search(r'\b\d+(?:\.\d+)?%\s+(?:vat|tax)\s+in\b', query, re.I))
 
 
 def _math_tree(query):
@@ -306,7 +348,7 @@ def _math_tree(query):
     return ast.Expression(body=result)
 
 
-def calculate(query):
+def _calculate_ast(query):
     """No sympify/parse_expr/eval on input. AST allowlist constructs SymPy objects directly."""
     import sympy as s
     query = query.strip().removeprefix('=').strip()
@@ -328,6 +370,7 @@ def calculate(query):
     functions.update(ln=s.log, log10=lambda x: s.log(x, 10),
                      round=lambda number, digits=0: s.Rational(str(round(number, int(digits)))),
                      abs=s.Abs, floor=s.floor, ceil=s.ceiling)
+    functions.update(get_extended_functions())
     constants = {'pi': s.pi, 'e': s.E, 'tau': 2 * s.pi, 'i': s.I}
     symbols = {name: s.Symbol(name) for name in ('x', 'y', 'z', 't')}
     binary = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -350,17 +393,19 @@ def calculate(query):
             return binary[type(node.op)](left, right)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
             name = node.func.id.removeprefix('_radian_')
-            if name not in functions or not 1 <= len(node.args) <= 4:
+            if name not in functions or not 1 <= len(node.args) <= 32:
                 raise ValueError('Unknown function or invalid number of arguments')
             args = [value(arg) for arg in node.args]
             if name in TRIG_FUNCTIONS:
                 if len(args) != 1:
                     raise ValueError('Trigonometric functions take one argument')
                 radians = node.func.id.startswith('_radian_')
-                if name in ('sin', 'cos', 'tan'):
-                    return functions[name](args[0] if radians else args[0] * s.pi / 180)
-                angle = functions[name](args[0])
-                return angle if radians else angle * 180 / s.pi
+                if name in CIRCULAR_TRIG_FUNCTIONS:
+                    is_rad = radians or (isinstance(args[0], s.Basic) and args[0].has(s.pi))
+                    return functions[name](args[0] if is_rad else args[0] * s.pi / 180)
+                else:
+                    angle = functions[name](args[0])
+                    return angle if radians else angle * 180 / s.pi
             if name == 'factorial' and (not args[0].is_Integer or not 0 <= args[0] <= 1000):
                 raise ValueError('Factorial supports integers 0–1000')
             return functions[name](*args)
@@ -374,6 +419,26 @@ def calculate(query):
     approximation = (str(s.N(result, 12)) if isinstance(result, s.Expr) and result.is_number
                      and not (result.is_Integer or result.is_Float) else '')
     return exact, approximation if approximation != exact else ''
+
+
+def calculate(query):
+    """Evaluate natural language or algebraic math expressions."""
+    clean = query.strip().removeprefix('=').strip()
+    if not clean:
+        raise IncompleteMathInput('Enter a calculation')
+    if len(clean) > 256:
+        raise ValueError('Math input must contain at most 256 characters')
+
+    try:
+        natural_result = evaluate_natural_query(clean, _calculate_ast)
+        if natural_result is not None:
+            return natural_result
+    except IncompleteMathInput:
+        raise
+    except Exception:
+        pass
+
+    return _calculate_ast(query)
 
 
 def suggestions(payload):
@@ -543,6 +608,13 @@ def provider(kind: str, query: str = '', value: str = '', copy_command: str | li
     else:
         raise ValueError('Unknown provider/action')
     return []
+
+
+def run_headless_query(query_text: str, config: dict | None = None, plugin_id: str | None = None):
+    """Headless query execution entry point returning serialized Result DTOs."""
+    from .headless import run_headless_query as _run
+    return _run(query_text, config=config, plugin_id=plugin_id)
+
 
 
 if __name__ == '__main__':

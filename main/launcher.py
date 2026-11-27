@@ -18,7 +18,7 @@ from collections import OrderedDict
 from urllib.parse import urlencode, urlparse
 
 from PySide6.QtCore import (QEvent, QLockFile, QObject, QProcess, QRect, QSize, Qt, QTimer, QUrl)
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QKeySequence, QPainter, QShortcut, QPixmap)
+from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QKeySequence, QPainter, QShortcut, QPixmap, QPainterPath, QPen)
 from PySide6.QtNetwork import (QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QProgressBar, QPushButton, QStyledItemDelegate, QStyle,
@@ -293,6 +293,71 @@ class ResultDelegate(QStyledItemDelegate):
             painter.drawText(tile, Qt.AlignmentFlag.AlignCenter, str(row.value))
             painter.restore()
             return
+        if self.view.viewMode() == QListWidget.ViewMode.IconMode:
+            # Visual Gallery Grid Card (e.g. Wallpapers)
+            painter.save()
+            painter.setClipRect(option.rect)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            card = option.rect.adjusted(5, 5, -5, -5)
+            selected = bool(option.state & QStyle.StateFlag.State_Selected)
+            colors = self.cfg['colors']
+
+            card_path = QPainterPath()
+            card_path.addRoundedRect(card, 8, 8)
+            painter.setClipPath(card_path)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors['selected' if selected else 'search']))
+            painter.drawRect(card)
+
+            # Image thumbnail area (top 75%)
+            thumb_rect = QRect(card.x() + 4, card.y() + 4, card.width() - 8, max(24, card.height() - 32))
+            thumb_path = QPainterPath()
+            thumb_path.addRoundedRect(thumb_rect, 6, 6)
+
+            painter.save()
+            painter.setClipPath(thumb_path)
+            pixmap = index.data(Qt.ItemDataRole.UserRole + 4)
+            if pixmap and not pixmap.isNull():
+                scaled = pixmap.scaled(thumb_rect.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                       Qt.TransformationMode.SmoothTransformation)
+                sx = thumb_rect.x() + (thumb_rect.width() - scaled.width()) // 2
+                sy = thumb_rect.y() + (thumb_rect.height() - scaled.height()) // 2
+                painter.drawPixmap(sx, sy, scaled)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(colors['background']))
+                painter.drawRect(thumb_rect)
+            painter.restore()
+
+            # Thin border around thumbnail
+            painter.setPen(faded(colors['text'], 0.08))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(thumb_rect, 6, 6)
+
+            # Title label at bottom (center-aligned)
+            text_rect = QRect(card.x() + 6, card.bottom() - 25, card.width() - 12, 22)
+            title_text = row.title
+            for ext in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.avif',
+                        '.PNG', '.JPG', '.JPEG', '.WEBP', '.GIF', '.BMP', '.TIFF', '.AVIF'):
+                if title_text.endswith(ext):
+                    title_text = title_text[:-len(ext)]
+                    break
+
+            painter.setFont(pixel_font(self.cfg['results']['font_family'], 11,
+                                       QFont.Weight.DemiBold if selected else QFont.Weight.Medium))
+            painter.setPen(QColor(colors['text']))
+            elided = painter.fontMetrics().elidedText(title_text, Qt.TextElideMode.ElideRight, text_rect.width())
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
+
+            # Card outer boundary (consistent border, no selected border jump)
+            painter.setClipping(False)
+            painter.setPen(QPen(faded(colors['text'], 0.08), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(card, 8, 8)
+
+            painter.restore()
+            return
         styled = QStyleOptionViewItem(option)
         self.initStyleOption(styled, index)
         styled.text, styled.icon = '', QIcon()
@@ -382,7 +447,7 @@ class ResultDelegate(QStyledItemDelegate):
         label_width = TypeLabel.paint(painter, QRect(x, rect.y(), max(0, right - x), rect.height()),
                                       row.tag or label, self.cfg)
         right -= label_width + 10
-        if row.id in self.cfg['favorites']:
+        if row.id in self.cfg['favorites'] or row.id.removeprefix('app:') in self.cfg['favorites']:
             themed_icon('starred', 'emblem-favorite').paint(
                 painter, QRect(right - 16, rect.center().y() - 7, 14, 14))
             right -= 24
@@ -427,9 +492,9 @@ class ResultDelegate(QStyledItemDelegate):
 
 
 class Launcher(QWidget):
-    def __init__(self, config, mode='root', config_path=CONFIG, favorites_path=None):
+    def __init__(self, config, mode='root', config_path=CONFIG, favorites_path=None, daemon=False):
         super().__init__()
-        self.cfg, self.mode, self.config_path = config, mode, config_path
+        self.cfg, self.mode, self.config_path, self.daemon = config, mode, config_path, daemon
         try:
             self.favorites_store = FavoritesStore(favorites_path, config['favorites'])
             self.cfg['favorites'] = self.favorites_store.ids()
@@ -517,6 +582,7 @@ class Launcher(QWidget):
         icon_dirs += [Path(directory) / 'icons' for directory in os.environ.get('XDG_DATA_DIRS', '/usr/local/share:/usr/share').split(':')]
         QIcon.setThemeSearchPaths([str(path) for path in icon_dirs] + QIcon.themeSearchPaths())
         QIcon.setThemeName(config['icons']['theme'])
+        themed_icon.cache_clear()
         QIcon.setFallbackThemeName('Adwaita')
         self.image_loader = ImageLoader(self)
         self.plugin_session_options = {}
@@ -1290,6 +1356,17 @@ class Launcher(QWidget):
         self.toast.show_toast(toast)
 
     def update_emoji_grid(self):
+        catalog = self.catalogs.get(self.mode)
+        if self.mode != 'emoji' and catalog and catalog.layout == 'grid':
+            width = max(200, self.list.viewport().width())
+            columns = max(2, min(5, width // 210))
+            self.emoji_columns = columns
+            card_w = width // columns
+            card_h = int(card_w * 0.68)
+            size = QSize(card_w, card_h)
+            if self.list.gridSize() != size:
+                self.list.setGridSize(size)
+            return
         tile = max(32, self.list.viewport().width() // self.cfg['emoji']['columns'])
         self.emoji_columns = max(1, self.list.viewport().width() // tile)
         size = QSize(tile, tile)
@@ -1321,18 +1398,34 @@ class Launcher(QWidget):
                        learn_queries=self.cfg['ranking']['learn_queries']))
         groups = [('', self.extra.get('math', []))]
         if self.mode == 'root' and not query:
-            all_rows = ranked if self.root_ranking.external else self.apps + self.commands
+            all_rows = self.apps + self.commands
             by_id = {r.id: r for r in all_rows}
+            for r in all_rows:
+                if r.id.startswith('app:'):
+                    by_id.setdefault(r.id[4:], r)
             favorites = list(dict.fromkeys(self.cfg['favorites']))
-            taken = set(favorites)
-            groups.append(('Favorites', [by_id[i] for i in favorites if i in by_id]))
-            for name, rows in [('Plugins', self.commands), ('Applications', self.apps)]:
-                if self.root_ranking.external:
-                    ids = {row.id for row in rows} - taken
-                    groups.append((name, [row for row in ranked if row.id in ids]))
-                else:
-                    groups.append((name, self.bundled_plugins['ranking'].rank_rows([r for r in rows if r.id not in taken], '', self.usage,
-                                              self.cfg['results']['limit'], aliases=aliases)))
+            fav_rows = []
+            taken = set()
+            for i in favorites:
+                row = by_id.get(i) or (by_id.get('app:' + i) if not i.startswith('app:') else by_id.get(i[4:]))
+                if row and row.id not in taken:
+                    fav_rows.append(row)
+                    taken.add(row.id)
+                    taken.add(row.id.removeprefix('app:'))
+            groups.append(('Favorites', fav_rows))
+
+            plugin_rows = [row for row in self.commands if row.id not in taken]
+            groups.append(('Plugins', plugin_rows))
+            taken.update(row.id for row in plugin_rows)
+
+            remaining_apps = [r for r in self.apps if r.id not in taken]
+            if self.root_ranking.external and ranked:
+                ranked_order = {r.id: idx for idx, r in enumerate(ranked)}
+                remaining_apps.sort(key=lambda r: (ranked_order.get(r.id, 99999), r.title.lower()))
+            else:
+                remaining_apps = self.bundled_plugins['ranking'].rank_rows(
+                    remaining_apps, '', self.usage, len(remaining_apps), aliases=aliases)
+            groups.append(('Applications', remaining_apps))
         else:
             groups.append(('Results' if self.mode == 'root' else 'History' if self.mode == 'clipboard' else '', ranked))
         for key, values in self.extra.items():
@@ -1360,7 +1453,8 @@ class Launcher(QWidget):
             if not reuse:
                 self.list.clear()
             for title, rows in groups:
-                rows = rows[:self.cfg['results']['limit'] - len(self.rows)]
+                if not (self.mode == 'root' and not query):
+                    rows = rows[:self.cfg['results']['limit'] - len(self.rows)]
                 if not rows:
                     continue
                 entries = [(title, None)] if title else []
@@ -1380,7 +1474,9 @@ class Launcher(QWidget):
                         item.setFlags(Qt.ItemFlag.NoItemFlags if row is None else
                                       Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
                         item.setIcon(themed_icon(row.icon) if row is not None and not row.glyph
-                                     and not row.id.startswith('emoji:') else QIcon())
+                                     and not row.id.startswith('emoji:')
+                                     and not (self.list.viewMode() == QListWidget.ViewMode.IconMode and self.mode.startswith('plugin:'))
+                                     else QIcon())
                         item.setForeground(QColor(self.cfg['colors']['muted']) if row is None else QBrush())
                         item.setFont(pixel_font(self.cfg['results']['font_family'], 12, QFont.Weight.DemiBold)
                                      if row is None else self.list.font())
@@ -1480,6 +1576,8 @@ class Launcher(QWidget):
         if self.catalog_detail_active():
             self.queue_catalog_thumbnails()
             self.catalog_selection_changed()
+        elif self.mode.startswith('plugin:') and self.catalogs.get(self.mode) and self.catalogs[self.mode].layout == 'grid':
+            self.queue_catalog_thumbnails()
         self.search.setReadOnly(full_form or self.mode == 'marketplace' and self.marketplace.busy)
         self.plugin_detail_layout.setContentsMargins(*(0, 0, 0, 0) if full_form else (16, 12, 16, 12))
         self.plugin_detail_panel.setStyleSheet('QFrame#pluginDetailPanel { border: none; }' if full_form else '')
@@ -1516,9 +1614,11 @@ class Launcher(QWidget):
                     (view.catalog.settings_keys or view.catalog.option_keys or any(item.preview for item in view.results)))
 
     def catalog_preview(self, row):
-        if row is None or not self.catalog_detail_active():
+        if row is None or not self.mode.startswith('plugin:'):
             return None
         identifier = self.mode.removeprefix('plugin:')
+        if identifier not in self.plugin_views:
+            return None
         source_id = row.id.removeprefix('plugin:' + identifier + ':')
         return next((item.preview for item in self.plugin_views[identifier].results if item.id == source_id), None)
 
@@ -1564,27 +1664,37 @@ class Launcher(QWidget):
         self.image_loader.request(preview.props['source'], target, loaded)
 
     def queue_catalog_thumbnails(self):
-        view = self.plugin_views[self.mode.removeprefix('plugin:')]
+        if not self.mode.startswith('plugin:'):
+            return
+        identifier = self.mode.removeprefix('plugin:')
+        view = self.plugin_views.get(identifier)
+        if not view:
+            return
         key = self.mode, self.revision, id(view)
         if key == self.catalog_thumbs_key:
             return
         self.catalog_thumbs_key = key
         self.image_loader.cancel('thumb')
+        is_grid = bool(view.catalog and view.catalog.layout == 'grid')
+        target_size = (320, 220) if is_grid else (96, 96)
         for row in self.rows:
             preview = self.catalog_preview(row)
             if preview is None:
                 continue
             def loaded(result, error, identifier=row.id):
-                if error or key != self.catalog_thumbs_key or not self.catalog_detail_active():
+                if error or key != self.catalog_thumbs_key:
                     return
-                icon = QIcon(QPixmap.fromImage(result[0]))
+                pixmap = QPixmap.fromImage(result[0])
+                icon = QIcon(pixmap)
                 for index in range(self.list.count()):
                     item = self.list.item(index)
                     current = item.data(Qt.ItemDataRole.UserRole + 1)
                     if current and current.id == identifier:
                         item.setIcon(icon)
+                        item.setData(Qt.ItemDataRole.UserRole + 4, pixmap)
+                        self.list.update(self.list.visualItemRect(item))
                         break
-            self.image_loader.request(preview.props['source'], (96, 96), loaded, 'thumb')
+            self.image_loader.request(preview.props['source'], target_size, loaded, 'thumb')
 
     def catalog_option_values(self):
         if not self.catalog_detail_active():
@@ -1835,10 +1945,12 @@ class Launcher(QWidget):
             favorite_ids = []
             self.footer.setText('Favorites unavailable: ' + str(error)[:200])
         if row.id in {item.id for item in self.apps + self.commands} and self.favorites_store:
-            if row.id in favorite_ids:
+            alt_id = row.id.removeprefix('app:') if row.id.startswith('app:') else 'app:' + row.id
+            is_fav = row.id in favorite_ids or alt_id in favorite_ids
+            if is_fav:
                 self.action_menu.add_action('Remove from Favorites',
                     lambda _=False, result_id=row.id: self.change_favorite(result_id, False), '★', 'Ctrl+Shift+F', True)
-                position = favorite_ids.index(row.id)
+                position = favorite_ids.index(row.id) if row.id in favorite_ids else favorite_ids.index(alt_id)
                 if position:
                     self.action_menu.add_action('Move Favorite Up',
                         lambda _=False, result_id=row.id: self.move_favorite(result_id, -1), '\uf062', 'Alt+Up', True)
@@ -2254,7 +2366,7 @@ class Launcher(QWidget):
                         self.footer.setText(payload['error'])
                     else:
                         self.remember(row, query)
-                        self.close()
+                        self.dismiss()
                 if row.kind not in ('copy', 'clip'):
                     self.footer.setText('Working…')
                 self.jobs.builtin('action', {'kind': row.kind, 'value': row.value}, completed, 5000)
@@ -2273,7 +2385,7 @@ class Launcher(QWidget):
             subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
             self.remember(row)
-            self.close()
+            self.dismiss()
         except (OSError, ValueError) as error:
             self.footer.setText(str(error))
 
@@ -2362,7 +2474,7 @@ class Launcher(QWidget):
         elif self.mode != 'root':
             self.set_mode('root', record=False)
         else:
-            self.close()
+            self.dismiss()
 
     def back(self):
         if self.clip_filter.popup.isVisible():
@@ -2406,7 +2518,38 @@ class Launcher(QWidget):
         if query:
             subprocess.Popen(['xdg-open', 'https://www.google.com/search?' + urlencode({'q': query})],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.dismiss()
+
+    def dismiss(self):
+        if self.daemon:
+            self.hide()
+            self.search.clear()
+            self.set_mode('root', record=False)
+            self.results_heading.hide()
+            if self.active_form():
+                form = self.active_form()
+                form.wipe_passwords()
+                form.dirty = False
+                form.hide_discard_prompt()
+            self.navigation_stack.clear()
+            self.pending_leave = None
+            if hasattr(self, 'clip_filter') and self.clip_filter.popup.isVisible():
+                self.clip_filter.hidePopup()
+            if hasattr(self, 'action_menu') and self.action_menu.isVisible():
+                self.action_menu.close()
+        else:
             self.close()
+
+    def show_and_activate(self, mode='root'):
+        if mode != self.mode:
+            self.set_mode(mode, record=False)
+        self.search.clear()
+        self.render()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.search.setFocus()
+
 
     def eventFilter(self, watched, event):
         if watched is self.bar and event.type() == QEvent.Type.Resize:
@@ -2527,6 +2670,9 @@ def main():
     parser.add_argument('mode', nargs='?', default='root', choices=['root', 'calc', 'emoji', 'clipboard', 'web', 'files', 'windows'])
     parser.add_argument('--config', type=Path, default=CONFIG)
     parser.add_argument('--dmenu', action='store_true', help='read newline-separated choices; print selected line')
+    parser.add_argument('--daemon', action='store_true', help='run as a resident background daemon')
+    parser.add_argument('--toggle', action='store_true', help='toggle visibility if running')
+    parser.add_argument('--quit', action='store_true', help='quit the running background daemon')
     args = parser.parse_args()
     dmenu_rows = options_from_bytes(sys.stdin.buffer.read(1_048_577)) if args.dmenu else None
     config = load_config(args.config)
@@ -2535,6 +2681,8 @@ def main():
     app.setApplicationName('kite')
     app.setApplicationDisplayName('KITE')
     app.setWindowIcon(QIcon(str(APP_ROOT / 'assets/icons/kite.png')))
+    if args.daemon:
+        app.setQuitOnLastWindowClosed(False)
     runtime = os.environ.get('XDG_RUNTIME_DIR')
     if not runtime:
         raise RuntimeError('XDG_RUNTIME_DIR is required for per-user launcher IPC')
@@ -2553,8 +2701,17 @@ def main():
     client = QLocalSocket()
     client.connectToServer(socket_name)
     if client.waitForConnected(150):
-        client.write(json.dumps({'mode': args.mode}).encode() + b'\n')
+        if args.daemon:
+            return 0
+        payload = {'mode': args.mode}
+        if args.quit:
+            payload['action'] = 'quit'
+        elif args.toggle:
+            payload['action'] = 'toggle'
+        client.write(json.dumps(payload).encode() + b'\n')
         client.waitForBytesWritten(500)
+        return 0
+    if args.quit:
         return 0
     lock = QLockFile(socket_name + '.lock')
     if not lock.tryLock(100):
@@ -2563,7 +2720,7 @@ def main():
     server = QLocalServer()
     if not server.listen(socket_name):
         raise RuntimeError(server.errorString())
-    window = Launcher(config, args.mode, args.config)
+    window = Launcher(config, args.mode, args.config, daemon=args.daemon)
     def connection():
         socket = server.nextPendingConnection()
         buffer = bytearray()
@@ -2576,12 +2733,30 @@ def main():
                 return
             try:
                 message = json.loads(buffer.split(b'\n', 1)[0])
-                if message.get('mode') == 'root':
-                    window.close()
-                elif message.get('mode') in ('calc', 'emoji', 'clipboard', 'web', 'files', 'windows'):
-                    window.set_mode(message['mode'])
-                    window.raise_()
-                    window.activateWindow()
+                action = message.get('action')
+                target_mode = message.get('mode', 'root')
+                if window.daemon:
+                    if action == 'quit':
+                        window.close()
+                    elif action == 'toggle':
+                        if window.isVisible():
+                            window.dismiss()
+                        else:
+                            window.show_and_activate(target_mode)
+                    elif target_mode == 'root':
+                        if window.isVisible():
+                            window.dismiss()
+                        else:
+                            window.show_and_activate('root')
+                    elif target_mode in ('calc', 'emoji', 'clipboard', 'web', 'files', 'windows'):
+                        window.show_and_activate(target_mode)
+                else:
+                    if target_mode == 'root':
+                        window.close()
+                    elif target_mode in ('calc', 'emoji', 'clipboard', 'web', 'files', 'windows'):
+                        window.set_mode(target_mode)
+                        window.raise_()
+                        window.activateWindow()
             except ValueError:
                 pass
             socket.disconnectFromServer()
@@ -2590,7 +2765,8 @@ def main():
         if socket.bytesAvailable():
             receive()
     server.newConnection.connect(connection)
-    window.show()
-    window.activateWindow()
-    window.search.setFocus()
+    if not args.daemon:
+        window.show()
+        window.activateWindow()
+        window.search.setFocus()
     return app.exec()
