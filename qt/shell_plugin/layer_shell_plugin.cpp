@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QWindow>
 #include <QtWaylandClient/private/qwaylanddisplay_p.h>
+#include <QtWaylandClient/private/qwaylandshellintegrationfactory_p.h>
 #include <QtWaylandClient/private/qwaylandsurface_p.h>
 #include <QtWaylandClient/private/qwaylandwindow_p.h>
 
@@ -97,10 +98,36 @@ KiteLayerShellIntegration::~KiteLayerShellIntegration()
     }
 }
 
+bool KiteLayerShellIntegration::initialize(QtWaylandClient::QWaylandDisplay *display)
+{
+    m_display = display;
+    return QtWaylandClient::QWaylandShellIntegrationTemplate<KiteLayerShellIntegration>::initialize(display);
+}
+
+static bool shouldUseXdgPopupShell(QtWaylandClient::QWaylandWindow *window)
+{
+    if (!window) return false;
+    if (window->transientParent() != nullptr) return true;
+    const QWindow *qw = window->window();
+    if (!qw) return false;
+    const Qt::WindowType wt = qw->type();
+    return wt == Qt::Popup || wt == Qt::ToolTip || wt == Qt::SubWindow;
+}
+
 QtWaylandClient::QWaylandShellSurface *KiteLayerShellIntegration::createShellSurface(
     QtWaylandClient::QWaylandWindow *window)
 {
     if (!window || !window->wlSurface() || !isInitialized()) {
+        return nullptr;
+    }
+    if (shouldUseXdgPopupShell(window)) {
+        if (!m_xdgFallback && m_display) {
+            m_xdgFallback.reset(QtWaylandClient::QWaylandShellIntegrationFactory::create(
+                QStringLiteral("xdg-shell"), m_display));
+        }
+        if (m_xdgFallback) {
+            return m_xdgFallback->createShellSurface(window);
+        }
         return nullptr;
     }
     const QString ns = QStringLiteral("kite-shell");
@@ -109,6 +136,19 @@ QtWaylandClient::QWaylandShellSurface *KiteLayerShellIntegration::createShellSur
         return nullptr;
     }
     return new KiteLayerShellSurface(surf, window);
+}
+
+void *KiteLayerShellIntegration::nativeResourceForWindow(const QByteArray &resource, QWindow *window)
+{
+    if (window) {
+        const Qt::WindowType wt = window->type();
+        if ((window->transientParent() != nullptr || wt == Qt::Popup || wt == Qt::ToolTip || wt == Qt::SubWindow)
+            && m_xdgFallback) {
+            return m_xdgFallback->nativeResourceForWindow(resource, window);
+        }
+    }
+    return QtWaylandClient::QWaylandShellIntegrationTemplate<KiteLayerShellIntegration>::nativeResourceForWindow(
+        resource, window);
 }
 
 QtWaylandClient::QWaylandShellIntegration *KiteLayerShellIntegrationPlugin::create(

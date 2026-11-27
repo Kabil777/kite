@@ -173,17 +173,35 @@ fn is_hex_color(s: &str) -> bool {
     matches!(hex.len(), 3 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn expand_tilde_path(raw: &str) -> Option<PathBuf> {
+    let t = raw.trim();
+    if t == "~" {
+        return dirs::home_dir();
+    }
+    if let Some(rest) = t.strip_prefix("~/") {
+        return dirs::home_dir().map(|h| h.join(rest));
+    }
+    if t.starts_with('/') || t.starts_with("./") || t.starts_with("../") {
+        return Some(PathBuf::from(t));
+    }
+    None
+}
+
 fn is_file_path_line(line: &str) -> bool {
     let t = line.trim();
     if t.is_empty() || t.starts_with("//") || t.starts_with("/*") {
         return false;
     }
-    t.starts_with("file://")
-        || t.starts_with('/')
-        || t == "~"
-        || t.starts_with("~/")
-        || t.starts_with("./")
-        || t.starts_with("../")
+    if t.starts_with("file://") {
+        return true;
+    }
+    if let Some(expanded) = expand_tilde_path(t) {
+        if expanded.exists() {
+            return true;
+        }
+        return !t.contains(char::is_whitespace);
+    }
+    false
 }
 
 pub fn classify_clipboard_text(text: &str) -> &'static str {
@@ -761,6 +779,14 @@ mod tests {
         assert_eq!(classify_clipboard_text("../README.md"), "File Path");
         assert_eq!(classify_clipboard_text("file:///home/kabil/a.png"), "File Path");
         assert_eq!(classify_clipboard_text("// a C comment"), "Text");
+        assert_eq!(
+            classify_clipboard_text("~/.local/bin/tmux -L test new-session"),
+            "Text"
+        );
+        assert_eq!(
+            classify_clipboard_text("~/.local/bin/tmux -L test new-session\n# inside it:\ntmux display-message -p '#{pane_program_state}'"),
+            "Text"
+        );
         assert_eq!(
             classify_clipboard_text("[[ binary data 12 KiB png 1920x1080 ]]"),
             "Image"

@@ -104,7 +104,7 @@ public:
     void setLoading(bool loading);
 
     QString text() const { return m_entry->text(); }
-    int cursorPosition() const { return m_entry->cursorPosition(); }
+    int cursorPosition() const;
     void setText(const QString &text) { m_entry->setText(text); }
     void applyInputState(const QString &mode, const QString &cursorStyle, int cursorPos, int selStart, int selEnd);
     void clearSelection();

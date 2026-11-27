@@ -160,6 +160,7 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
     refreshRootList(QString());
     syncInputStageState();
     m_searchBar->grabEntryFocus();
+    qApp->installEventFilter(this);
 
     // Post-paint async startup: keeps first window map minimal
     QTimer::singleShot(0, this, [this]() {
@@ -339,7 +340,17 @@ void LauncherWindow::ensureMarkdownView()
 {
     if (m_markdownView) return;
     m_markdownView = new MarkdownView(m_theme, this);
+    m_markdownView->installEventFilter(this);
     m_stack->addWidget(m_markdownView);
+}
+
+void LauncherWindow::focusActiveWidget()
+{
+    if (!m_howtoOpenPid.isEmpty() && m_markdownView) {
+        m_markdownView->setFocus();
+    } else {
+        m_searchBar->grabEntryFocus();
+    }
 }
 
 void LauncherWindow::ensureActionPalette()
@@ -347,7 +358,7 @@ void LauncherWindow::ensureActionPalette()
     if (m_actionPalette) return;
     m_actionPalette = new ActionPalette(m_theme, this);
     connect(m_actionPalette, &ActionPalette::actionTriggered, this, &LauncherWindow::handleActionPaletteTriggered);
-    connect(m_actionPalette, &ActionPalette::closed, this, [this]() { m_searchBar->grabEntryFocus(); });
+    connect(m_actionPalette, &ActionPalette::closed, this, [this]() { focusActiveWidget(); });
 }
 
 void LauncherWindow::ensureFilterMenu()
@@ -358,11 +369,11 @@ void LauncherWindow::ensureFilterMenu()
     connect(m_filterMenu, &FilterMenu::optionSelected, this, [this](int idx) {
         m_searchBar->setFilterMenuOpen(false);
         applyClipboardFilter(idx);
-        m_searchBar->grabEntryFocus();
+        focusActiveWidget();
     });
     connect(m_filterMenu, &FilterMenu::closed, this, [this]() {
         m_searchBar->setFilterMenuOpen(false);
-        m_searchBar->grabEntryFocus();
+        focusActiveWidget();
     });
 }
 
@@ -450,8 +461,15 @@ void LauncherWindow::applyThemeToAll(const KiteTheme &next)
         m_toastLbl->setFont(KiteTheme::pixelFont(next.resFontFamily, 13, QFont::DemiBold));
     }
 
+    setListViewMode(m_rootView, m_rootDelegate, ViewMode::List);
+    m_rootView->doItemsLayout();
     m_rootView->viewport()->update();
-    if (m_stageView) m_stageView->viewport()->update();
+    if (m_stageView && m_stageDelegate) {
+        const ViewMode stMode = !m_stages.isEmpty() ? m_stages.last().viewMode : ViewMode::List;
+        setListViewMode(m_stageView, m_stageDelegate, stMode);
+        m_stageView->doItemsLayout();
+        m_stageView->viewport()->update();
+    }
     update();
     m_blur.syncBlur(windowHandle(), m_theme.shouldBlur(), rect(), m_theme.winRadius);
 }
@@ -629,16 +647,26 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
     auto &top = m_stages.last();
     top.query = text;
     if (top.pluginId == QLatin1String("marketplace")) {
-        QVector<KiteResultItem> filtered;
+        QVector<KiteResultItem> installedItems;
+        QVector<KiteResultItem> availItems;
         const QString q = text.trimmed().toLower();
         for (const auto &v : m_marketplaceCache) {
             const auto o = v.toObject();
             const QString id = o.value(QStringLiteral("id")).toString();
             const QString name = o.value(QStringLiteral("name")).toString(id);
             const QString desc = o.value(QStringLiteral("description")).toString();
-            if (!q.isEmpty() && !name.toLower().contains(q) && !desc.toLower().contains(q) && !id.toLower().contains(q)) {
+            const QString source = o.value(QStringLiteral("source_name")).toString();
+            if (!q.isEmpty()
+                && !name.toLower().contains(q)
+                && !desc.toLower().contains(q)
+                && !id.toLower().contains(q)
+                && !source.toLower().contains(q)) {
                 continue;
             }
+            const bool installed = o.value(QStringLiteral("installed")).toBool(false);
+            const bool enabled = o.value(QStringLiteral("enabled")).toBool(true);
+            const QString upd = o.value(QStringLiteral("update_available")).toString();
+
             KiteResultItem it;
             it.id = QStringLiteral("mp:") + id;
             it.title = name;
@@ -646,8 +674,31 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
             it.glyph = o.value(QStringLiteral("glyph")).toString(QStringLiteral("\uf1e6"));
             it.actionType = QStringLiteral("mp_plugin");
             it.actionValue = id;
-            it.typeLabel = o.value(QStringLiteral("installed")).toBool() ? QStringLiteral("Installed") : QStringLiteral("Available");
-            filtered.append(std::move(it));
+            it.typeLabel = installed
+                ? (!enabled ? QStringLiteral("Disabled") : (!upd.isEmpty() ? QStringLiteral("Update") : QStringLiteral("Installed")))
+                : QStringLiteral("Available");
+            if (installed) {
+                installedItems.append(std::move(it));
+            } else {
+                availItems.append(std::move(it));
+            }
+        }
+        QVector<KiteResultItem> filtered;
+        auto appendHeader = [&](const QString &id, const QString &title) {
+            KiteResultItem hdr;
+            hdr.id = id;
+            hdr.title = title;
+            hdr.actionType = QStringLiteral("header");
+            hdr.isHeader = true;
+            filtered.append(std::move(hdr));
+        };
+        if (!installedItems.isEmpty()) {
+            appendHeader(QStringLiteral("header:mp_installed"), QStringLiteral("Installed"));
+            filtered.append(installedItems);
+        }
+        if (!availItems.isEmpty()) {
+            appendHeader(QStringLiteral("header:mp_available"), QStringLiteral("Available"));
+            filtered.append(availItems);
         }
         top.items = filtered;
         presentResults(filtered, ViewMode::List, KiteUiUtil::emptyHintForPlugin(QStringLiteral("marketplace")));
@@ -791,6 +842,11 @@ void LauncherWindow::pushStage(const QString &pluginId, const QString &initialQu
 {
     m_exOverlayActive = false;
     m_preExItems.clear();
+    if (!m_howtoOpenPid.isEmpty()) {
+        m_howtoOpenPid.clear();
+        m_howtoPendingG = false;
+        m_searchBar->setVisible(true);
+    }
     if (m_filterMenu && m_filterMenu->isOpen()) {
         m_filterMenu->closeMenu();
     }
@@ -959,9 +1015,18 @@ void LauncherWindow::refreshMarketplaceRefresh()
     QPointer<LauncherWindow> self(this);
     QThreadPool::globalInstance()->start([self]() {
         char *raw = kite_marketplace_refresh_sources_json();
+        const QByteArray bytes = raw ? QByteArray(raw) : QByteArray();
         kite_string_free(raw);
-        QMetaObject::invokeMethod(self, [self]() {
-            if (self) self->reloadMarketplace();
+        QMetaObject::invokeMethod(self, [self, bytes]() {
+            if (!self) return;
+            const auto obj = QJsonDocument::fromJson(bytes).object();
+            if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+                self->showToast(
+                    QStringLiteral("Refresh Failed"),
+                    obj.value(QStringLiteral("error")).toString(QStringLiteral("Unable to refresh catalog sources")),
+                    true);
+            }
+            self->reloadMarketplace();
         }, Qt::QueuedConnection);
     });
 }
@@ -1710,6 +1775,7 @@ void LauncherWindow::toggleHowto()
 {
     if (!m_howtoOpenPid.isEmpty()) {
         m_howtoOpenPid.clear();
+        m_howtoPendingG = false;
         m_searchBar->setVisible(true);
         if (m_stages.isEmpty()) {
             m_stack->setCurrentWidget(m_rootPage);
@@ -1740,6 +1806,7 @@ void LauncherWindow::toggleHowto()
 
     ensureMarkdownView();
     m_howtoOpenPid = pid;
+    m_howtoPendingG = false;
     m_markdownView->setMarkdownContent(md);
     m_searchBar->setVisible(false);
     m_stack->setCurrentWidget(m_markdownView);
@@ -1749,6 +1816,7 @@ void LauncherWindow::toggleHowto()
 
 void LauncherWindow::toggleActionMenu()
 {
+    if (m_dmenuPassword) return;
     if (m_filterMenu && m_filterMenu->isOpen()) {
         m_filterMenu->closeMenu();
     }
@@ -2111,6 +2179,16 @@ int LauncherWindow::runSelfTest()
                  int(m_stack->isVisible()), m_rootModel->rowCount(), qPrintable(m_inputMode));
         return 28;
     }
+
+    // 5. UTF-16 surrogate pair vs Unicode scalar cursor position check
+    m_searchBar->entry()->setEchoMode(QLineEdit::Normal);
+    m_searchBar->setText(QStringLiteral("\U0001F600" "a")); // "😀a" (3 UTF-16 units, 2 Unicode scalars)
+    m_searchBar->applyInputState(QStringLiteral("insert"), QStringLiteral("caret"), 2, -1, -1);
+    if (m_searchBar->entry()->cursorPosition() != 3 || m_searchBar->cursorPosition() != 2) {
+        qWarning("SELF_TEST_FAIL: UTF-16/scalar cursor mismatch (utf16=%d scalar=%d)",
+                 m_searchBar->entry()->cursorPosition(), m_searchBar->cursorPosition());
+        return 29;
+    }
     return 0;
 }
 
@@ -2142,6 +2220,86 @@ void LauncherWindow::resizeEvent(QResizeEvent *ev)
     if (m_filterMenu && m_filterMenu->isOpen()) {
         m_filterMenu->repositionInParent();
     }
+}
+
+bool LauncherWindow::eventFilter(QObject *obj, QEvent *ev)
+{
+    if (ev->type() == QEvent::MouseButtonPress) {
+        const bool palOpen = m_actionPalette && m_actionPalette->isOpen();
+        const bool fltOpen = m_filterMenu && m_filterMenu->isOpen();
+        if (palOpen || fltOpen) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            const QPoint localPos = mapFromGlobal(me->globalPosition().toPoint());
+            if (palOpen && !m_actionPalette->geometry().contains(localPos)) {
+                m_actionPalette->closeMenu();
+            }
+            if (fltOpen && !m_filterMenu->geometry().contains(localPos)) {
+                const QPoint btnPos = m_searchBar->filterButton()->mapTo(this, QPoint(0, 0));
+                const QRect btnRect(btnPos, m_searchBar->filterButton()->size());
+                if (!btnRect.contains(localPos)) {
+                    m_filterMenu->closeMenu();
+                }
+            }
+        }
+    }
+
+    if (obj == m_markdownView && ev->type() == QEvent::KeyPress && !m_howtoOpenPid.isEmpty()) {
+        auto *ke = static_cast<QKeyEvent *>(ev);
+        const int k = ke->key();
+        const auto mods = ke->modifiers();
+        const bool ctrl = mods.testFlag(Qt::ControlModifier);
+        const bool shift = mods.testFlag(Qt::ShiftModifier);
+        if (k == Qt::Key_Escape || (k == Qt::Key_Q && !ctrl)) {
+            m_howtoPendingG = false;
+            toggleHowto();
+            return true;
+        }
+        if (ctrl && k == Qt::Key_K) {
+            m_howtoPendingG = false;
+            toggleActionMenu();
+            return true;
+        }
+        if (QScrollBar *vb = m_markdownView->verticalScrollBar()) {
+            const int halfPage = std::max(120, vb->pageStep() / 2);
+            if (m_howtoPendingG) {
+                m_howtoPendingG = false;
+                if (k == Qt::Key_G && !shift && !ctrl) {
+                    vb->setValue(vb->minimum());
+                    return true;
+                }
+            }
+            if (k == Qt::Key_G && !ctrl) {
+                if (shift) {
+                    vb->setValue(vb->maximum());
+                } else {
+                    m_howtoPendingG = true;
+                }
+                return true;
+            }
+            m_howtoPendingG = false;
+            if (k == Qt::Key_J && !ctrl) {
+                vb->setValue(vb->value() + 48);
+                return true;
+            }
+            if (k == Qt::Key_K && !ctrl) {
+                vb->setValue(vb->value() - 48);
+                return true;
+            }
+            if (ctrl && k == Qt::Key_D) {
+                vb->setValue(vb->value() + halfPage);
+                return true;
+            }
+            if (ctrl && k == Qt::Key_U) {
+                vb->setValue(vb->value() - halfPage);
+                return true;
+            }
+            if (k == Qt::Key_Space) {
+                vb->setValue(vb->value() + (shift ? -halfPage : halfPage));
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, ev);
 }
 
 void LauncherWindow::mousePressEvent(QMouseEvent *ev)

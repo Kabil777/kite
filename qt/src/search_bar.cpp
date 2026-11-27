@@ -499,6 +499,19 @@ void SearchBar::setLoading(bool loading)
     update();
 }
 
+int SearchBar::cursorPosition() const
+{
+    const QString t = m_entry->text();
+    const int utf16Pos = std::clamp(m_entry->cursorPosition(), 0, int(t.size()));
+    int scalars = 0;
+    int i = 0;
+    while (i < utf16Pos) {
+        i += (t.at(i).isHighSurrogate() && i + 1 < utf16Pos) ? 2 : 1;
+        ++scalars;
+    }
+    return scalars;
+}
+
 void SearchBar::applyInputState(const QString &mode, const QString &cursorStyle, int cursorPos, int selStart, int selEnd)
 {
     const QString effective = cursorStyle.isEmpty()

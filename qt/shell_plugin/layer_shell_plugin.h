@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtWaylandClient/private/qwaylandclientshellapi_p.h>
+#include <memory>
 #include "qwayland-wlr-layer-shell-unstable-v1.h"
 
 class KiteLayerShellSurface : public QtWaylandClient::QWaylandShellSurface,
@@ -37,8 +38,14 @@ public:
     KiteLayerShellIntegration();
     ~KiteLayerShellIntegration() override;
 
+    bool initialize(QtWaylandClient::QWaylandDisplay *display) override;
     QtWaylandClient::QWaylandShellSurface *createShellSurface(
         QtWaylandClient::QWaylandWindow *window) override;
+    void *nativeResourceForWindow(const QByteArray &resource, QWindow *window) override;
+
+private:
+    QtWaylandClient::QWaylandDisplay *m_display = nullptr;
+    std::unique_ptr<QtWaylandClient::QWaylandShellIntegration> m_xdgFallback;
 };
 
 class KiteLayerShellIntegrationPlugin : public QtWaylandClient::QWaylandShellIntegrationPlugin {

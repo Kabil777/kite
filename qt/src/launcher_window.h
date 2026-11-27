@@ -37,6 +37,7 @@ public:
     int runSelfTest();
 
 protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override;
     void paintEvent(QPaintEvent *ev) override;
     void showEvent(QShowEvent *ev) override;
     void resizeEvent(QResizeEvent *ev) override;
@@ -88,6 +89,7 @@ private:
     std::optional<KiteResultItem> currentSelectedItem() const;
     QString currentSummaryText() const;
     QString currentInputStageId() const;
+    void focusActiveWidget();
     QString takeConfigJson() const;
 
     KiteCore *m_core = nullptr;
@@ -129,6 +131,7 @@ private:
     QJsonArray m_marketplaceCache;
     QString m_rootQuery;
     QString m_howtoOpenPid;
+    bool m_howtoPendingG = false;
     QString m_inputMode = QStringLiteral("insert");
     bool m_suppressTextChange = false;
     bool m_exOverlayActive = false;

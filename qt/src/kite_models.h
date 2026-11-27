@@ -147,6 +147,12 @@ inline bool &iconCacheDirty()
     return dirty;
 }
 
+inline QHash<QString, QIcon> &themedIconCache()
+{
+    static QHash<QString, QIcon> m;
+    return m;
+}
+
 inline QString iconCacheFilePath()
 {
     const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
@@ -188,6 +194,7 @@ inline void configureIconTheme(const QString &themeName)
     if (!themeName.isEmpty() && configuredThemeNameRef() != themeName) {
         configuredThemeNameRef() = themeName;
         iconPathCache().clear();
+        themedIconCache().clear();
         iconCacheLoaded() = false;
         iconCacheDirty() = false;
     }
@@ -260,7 +267,7 @@ inline QString findDirectThemeIcon(const QString &name)
 
 inline QIcon themedIcon(const QString &name)
 {
-    static QHash<QString, QIcon> cache;
+    auto &cache = themedIconCache();
     const QString key = name.isEmpty() ? QStringLiteral("application-x-executable") : name;
     auto it = cache.constFind(key);
     if (it != cache.constEnd()) {

@@ -336,6 +336,15 @@ void ActionPalette::activateCurrent()
 
 bool ActionPalette::eventFilter(QObject *obj, QEvent *ev)
 {
+    if (obj == m_search && ev->type() == QEvent::ShortcutOverride) {
+        auto *ke = static_cast<QKeyEvent *>(ev);
+        if (ke->key() == Qt::Key_Escape
+            || ke->modifiers().testFlag(Qt::ControlModifier)
+            || ke->modifiers().testFlag(Qt::AltModifier)) {
+            ke->accept();
+            return true;
+        }
+    }
     if (obj == m_search && ev->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(ev);
         const int k = ke->key();
@@ -354,7 +363,7 @@ bool ActionPalette::eventFilter(QObject *obj, QEvent *ev)
             }
             return true;
         }
-        if (k == Qt::Key_Up || (ctrl && (k == Qt::Key_P || k == Qt::Key_K))) {
+        if (k == Qt::Key_Up || (ctrl && k == Qt::Key_P)) {
             const int cur = m_list->currentIndex().row();
             const int prev = m_model->nextSelectable(cur < 0 ? 0 : cur, -1);
             if (prev >= 0) {
