@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SUPPORTED_SDKS: &[&str] = &["rust", "go", "node", "zig", "ruby", "python"];
+pub const SUPPORTED_SDKS: &[&str] = &["rust", "go", "zig", "python"];
 pub const SDK_RELEASE_BASE: &str = "https://github.com/Kabil777/kite/releases";
-const SDK_COPY_EXCLUDES: &[&str] = &["target", "node_modules", ".zig-cache", "zig-out"];
+const SDK_COPY_EXCLUDES: &[&str] = &["target", ".zig-cache", "zig-out"];
 
 #[derive(Debug, Clone)]
 pub struct SdkInfo {
@@ -24,9 +24,7 @@ pub fn normalize_lang(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_lowercase().as_str() {
         "rust" | "rs" => Ok("rust"),
         "go" | "golang" => Ok("go"),
-        "node" | "nodejs" | "node.js" | "js" | "ts" | "typescript" => Ok("node"),
         "zig" => Ok("zig"),
-        "ruby" | "rb" => Ok("ruby"),
         "python" | "py" | "python3" => Ok("python"),
         other => Err(format!(
             "Unsupported SDK '{}'. Supported languages: {}",
@@ -74,47 +72,6 @@ fn zig_package_fingerprint(pkg_name: &str) -> u64 {
     (checksum << 32) | id
 }
 
-/// Return `(joined RUBYLIB, sdk_ruby_dir)` when the Ruby SDK is installed.
-pub fn rubylib_with_sdk() -> Option<(String, PathBuf)> {
-    let ruby_dir = sdk_dir("ruby").ok()?;
-    if !ruby_dir.join("kite_plugin.rb").is_file() {
-        return None;
-    }
-    let sdk_str = ruby_dir.to_string_lossy().to_string();
-    let combined = match std::env::var("RUBYLIB") {
-        Ok(prev) if !prev.trim().is_empty() => format!("{}:{}", sdk_str, prev),
-        _ => sdk_str,
-    };
-    Some((combined, ruby_dir))
-}
-
-/// Ensure `<plugin_dir>/node_modules/@kite-launcher/sdk` points to `sdk_path`.
-pub fn ensure_node_sdk_symlink(plugin_dir: &Path, sdk_path: &Path) -> Result<(), String> {
-    if !sdk_path.join("index.mjs").is_file() {
-        return Ok(());
-    }
-    let scope_dir = plugin_dir.join("node_modules").join("@kite-launcher");
-    fs::create_dir_all(&scope_dir).map_err(|e| e.to_string())?;
-    let link_path = scope_dir.join("sdk");
-    if let Ok(meta) = fs::symlink_metadata(&link_path) {
-        if meta.file_type().is_symlink() {
-            if let Ok(cur) = fs::read_link(&link_path) {
-                if cur == sdk_path {
-                    return Ok(());
-                }
-            }
-            let _ = fs::remove_file(&link_path);
-        } else {
-            return Ok(());
-        }
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(sdk_path, &link_path).map_err(|e| e.to_string())?;
-    #[cfg(not(unix))]
-    copy_dir_recursive_excluding(sdk_path, &link_path, SDK_COPY_EXCLUDES)?;
-    Ok(())
-}
-
 /// Ensure `<plugin_dir>/.kite-sdk` points to `sdk_path` for portable relative `build.zig.zon` imports.
 pub fn ensure_zig_sdk_symlink(plugin_dir: &Path, sdk_path: &Path) -> Result<(), String> {
     if !sdk_path.join("build.zig.zon").is_file() {
@@ -140,35 +97,6 @@ pub fn ensure_zig_sdk_symlink(plugin_dir: &Path, sdk_path: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Wire `node_modules/@kite-launcher/sdk` automatically for Node SDK plugins.
-pub(crate) fn ensure_node_sdk_symlink_if_needed(plugin_dir: &Path) -> Result<(), String> {
-    let mut uses_node_sdk = false;
-    if let Ok(raw) = fs::read_to_string(plugin_dir.join("plugin.json")) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if val
-                .get("sdk")
-                .and_then(|v| v.as_str())
-                .and_then(|s| normalize_lang(s).ok())
-                == Some("node")
-            {
-                uses_node_sdk = true;
-            }
-        }
-    }
-    if !uses_node_sdk {
-        if let Ok(pkg) = fs::read_to_string(plugin_dir.join("package.json")) {
-            if pkg.contains("@kite-launcher/sdk") {
-                uses_node_sdk = true;
-            }
-        }
-    }
-    if !uses_node_sdk {
-        return Ok(());
-    }
-    let node_sdk = ensure_sdk_installed("node")?;
-    ensure_node_sdk_symlink(plugin_dir, &node_sdk)
-}
-
 pub fn sdk_dir_in(root: &Path, lang: &str) -> Result<PathBuf, String> {
     let norm = normalize_lang(lang)?;
     Ok(root.join(norm))
@@ -178,9 +106,7 @@ fn marker_file_for(lang: &str) -> &'static str {
     match lang {
         "rust" => "Cargo.toml",
         "go" => "go.mod",
-        "node" => "package.json",
         "zig" => "build.zig.zon",
-        "ruby" => "kite_plugin.rb",
         "python" => "plugin_api.py",
         _ => "",
     }
@@ -216,10 +142,6 @@ fn detect_installed_version(dir: &Path, lang: &str) -> Option<String> {
         "rust" => fs::read_to_string(dir.join("Cargo.toml"))
             .ok()
             .and_then(|s| extract_quoted_field(&s, "version")),
-        "node" => fs::read_to_string(dir.join("package.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string())),
         "zig" => fs::read_to_string(dir.join("build.zig.zon"))
             .ok()
             .and_then(|s| extract_quoted_field(&s, ".version")),
@@ -688,7 +610,7 @@ fn ensure_git_repo_and_ignore(
     let ignore_path = plugin_dir.join(".gitignore");
     if !ignore_path.exists() {
         let content = format!(
-            "/target\nCargo.lock\n/.zig-cache\n/zig-out\n/.kite-sdk\n/node_modules\n__pycache__/\n*.py[cod]\n*.o\n*.so\n/{id}\n",
+            "/target\nCargo.lock\n/.zig-cache\n/zig-out\n/.kite-sdk\n__pycache__/\n*.py[cod]\n*.o\n*.so\n/{id}\n",
             id = plugin_id
         );
         fs::write(&ignore_path, content).map_err(|e| e.to_string())?;
@@ -770,8 +692,6 @@ pub fn scaffold_plugin_in_with_options(
     let entrypoint = match norm {
         "rust" | "go" => serde_json::json!([format!("./{}", plugin_id)]),
         "zig" => serde_json::json!([format!("./zig-out/bin/{}", plugin_id)]),
-        "node" => serde_json::json!(["node", "plugin.mjs"]),
-        "ruby" => serde_json::json!(["ruby", "plugin.rb"]),
         "python" => serde_json::json!(["python3", "plugin.py"]),
         _ => serde_json::json!([]),
     };
@@ -833,31 +753,6 @@ pub fn scaffold_plugin_in_with_options(
             )
             .map_err(|e| e.to_string())?;
         }
-        "node" => {
-            fs::write(
-                target_dir.join("package.json"),
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "name": plugin_id,
-                    "version": "0.1.0",
-                    "type": "module",
-                    "dependencies": {
-                        "@kite-launcher/sdk": "^0.2.0"
-                    }
-                }))
-                .map_err(|e| e.to_string())?
-                    + "\n",
-            )
-            .map_err(|e| e.to_string())?;
-            let _ = ensure_node_sdk_symlink(&target_dir, &sdk_path);
-            fs::write(
-                target_dir.join("plugin.mjs"),
-                format!(
-                    "import {{ Nodes, Results, serve }} from '@kite-launcher/sdk';\n\nserve((query) => ({{\n  catalog: {{ layout: 'list_detail', placeholder: 'Type to search...' }},\n  results: [\n    Results.copy('hello', `Hello from {id}: ${{query}}`, query, {{\n      preview: Nodes.markdown('preview', `# {id}\\n\\nQuery: \\`${{query}}\\``),\n    }}),\n  ],\n}}));\n",
-                    id = plugin_id
-                ),
-            )
-            .map_err(|e| e.to_string())?;
-        }
         "zig" => {
             let pkg_ident = plugin_id.replace('-', "_");
             let fp = zig_package_fingerprint(&pkg_ident);
@@ -884,17 +779,6 @@ pub fn scaffold_plugin_in_with_options(
                 target_dir.join("src/main.zig"),
                 format!(
                     "const std = @import(\"std\");\nconst kite = @import(\"kite\");\n\nfn onSearch(alloc: std.mem.Allocator, query: []const u8, host: kite.Host) !kite.View {{\n    const title = try std.fmt.allocPrint(alloc, \"Hello from {id}: {{s}}\", .{{query}});\n    const md = try std.fmt.allocPrint(alloc, \"# {id}\\n\\nQuery: `{{s}}`\", .{{query}});\n    var item = try kite.copyResult(alloc, host.plugin_id, \"hello\", title, query);\n    item.preview = kite.markdownNode(\"preview\", md);\n    return .{{\n        .catalog = .{{ .layout = .list_detail, .placeholder = \"Type to search...\" }},\n        .results = try kite.dupeResults(alloc, &.{{item}}),\n    }};\n}}\n\npub fn main(init: std.process.Init) !void {{\n    try kite.serve(init, onSearch, null);\n}}\n",
-                    id = plugin_id
-                ),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        "ruby" => {
-            fs::write(
-                target_dir.join("plugin.rb"),
-                format!(
-                    "# frozen_string_literal: true\n\nsdk_dir = ENV['KITE_SDK_RUBY']\n$LOAD_PATH.unshift(sdk_dir) if sdk_dir && !sdk_dir.empty? && !$LOAD_PATH.include?(sdk_dir)\n$LOAD_PATH.unshift('{sdk}') unless $LOAD_PATH.any? {{ |p| File.exist?(File.join(p, 'kite_plugin.rb')) }}\nrequire 'kite_plugin'\n\nKitePlugin.serve(\n  on_search: ->(query, _host) {{\n    KitePlugin.view(\n      catalog: KitePlugin.catalog(layout: KitePlugin::Layout::LIST_DETAIL, placeholder: 'Type to search...'),\n      results: [\n        KitePlugin.copy_result('hello', \"Hello from {id}: #{{query}}\", query,\n          preview: KitePlugin.markdown_node('preview', \"# {id}\\n\\nQuery: `#{{query}}`\")\n        )\n      ]\n    )\n  }}\n)\n",
-                    sdk = sdk_str,
                     id = plugin_id
                 ),
             )
@@ -974,10 +858,10 @@ mod tests {
     fn test_normalize_lang_aliases() {
         assert_eq!(normalize_lang("rs").unwrap(), "rust");
         assert_eq!(normalize_lang("golang").unwrap(), "go");
-        assert_eq!(normalize_lang("ts").unwrap(), "node");
         assert_eq!(normalize_lang("py").unwrap(), "python");
-        assert_eq!(normalize_lang("rb").unwrap(), "ruby");
         assert_eq!(normalize_lang("zig").unwrap(), "zig");
+        assert!(normalize_lang("node").is_err());
+        assert!(normalize_lang("ruby").is_err());
         assert!(normalize_lang("perl").is_err());
     }
 
@@ -1041,7 +925,7 @@ mod tests {
             .status();
         if let Ok(st) = s {
             if st.success() {
-                assert!(install_sdk_in(&sdk_root, "ruby", Some(evil_tar.to_str().unwrap()), None, false).is_err());
+                assert!(install_sdk_in(&sdk_root, "zig", Some(evil_tar.to_str().unwrap()), None, false).is_err());
             }
         }
 
@@ -1059,9 +943,7 @@ mod tests {
         }
         assert!(tmp.join("plug-rust/Cargo.toml").is_file());
         assert!(tmp.join("plug-go/go.mod").is_file());
-        assert!(tmp.join("plug-node/plugin.mjs").is_file());
         assert!(tmp.join("plug-zig/build.zig.zon").is_file());
-        assert!(tmp.join("plug-ruby/plugin.rb").is_file());
         assert!(tmp.join("plug-python/plugin.py").is_file());
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -1100,7 +982,7 @@ mod tests {
         scaffold_plugin_in_with_options(
             &sdk_root,
             "plug-one",
-            "node",
+            "python",
             Some(&mono_root.join("plugins/plug-one")),
             opts,
         )
@@ -1121,20 +1003,14 @@ mod tests {
         assert_eq!(mono_cat["plugins"]["plug-one"], "./plugins/plug-one");
         assert_eq!(mono_cat["plugins"]["plug-two"], "./plugins/plug-two");
 
-        // 3. Portable node/ruby imports + node_modules symlink wiring
-        let node_mjs = fs::read_to_string(mono_root.join("plugins/plug-one/plugin.mjs")).unwrap();
-        assert!(node_mjs.contains("from '@kite-launcher/sdk'"));
-        let ruby_dir = tmp.join("ruby-plug");
-        scaffold_plugin_in(&sdk_root, "ruby-plug", "ruby", Some(&ruby_dir)).unwrap();
-        let ruby_src = fs::read_to_string(ruby_dir.join("plugin.rb")).unwrap();
-        assert!(ruby_src.contains("ENV['KITE_SDK_RUBY']") && ruby_src.contains("require 'kite_plugin'"));
-        let fake_node_sdk = tmp.join("node-sdk-dist");
-        fs::create_dir_all(&fake_node_sdk).unwrap();
-        fs::write(fake_node_sdk.join("index.mjs"), "export {};\n").unwrap();
-        ensure_node_sdk_symlink(&mono_root.join("plugins/plug-one"), &fake_node_sdk).unwrap();
-        assert!(mono_root
-            .join("plugins/plug-one/node_modules/@kite-launcher/sdk/index.mjs")
-            .is_file());
+        // 3. Zig relative .kite-sdk symlink helper
+        let fake_zig_sdk = tmp.join("zig-sdk-dist");
+        fs::create_dir_all(&fake_zig_sdk).unwrap();
+        fs::write(fake_zig_sdk.join("build.zig.zon"), ".{ .name = .kite_plugin }\n").unwrap();
+        let zig_plug = tmp.join("zig-plug");
+        fs::create_dir_all(&zig_plug).unwrap();
+        ensure_zig_sdk_symlink(&zig_plug, &fake_zig_sdk).unwrap();
+        assert!(zig_plug.join(".kite-sdk/build.zig.zon").is_file());
 
         let _ = fs::remove_dir_all(&tmp);
     }

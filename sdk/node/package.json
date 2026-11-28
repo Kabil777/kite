@@ -1,9 +1,0 @@
-{
-  "name": "@kite-launcher/sdk",
-  "version": "0.2.0",
-  "description": "Official Node.js / TypeScript SDK for KITE launcher plugins",
-  "type": "module",
-  "main": "./index.mjs",
-  "types": "./index.d.ts",
-  "license": "MIT"
-}

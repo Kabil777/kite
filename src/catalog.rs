@@ -1892,7 +1892,6 @@ fn finalize_staged_install(
             }
         }
     }
-    let _ = crate::sdk::ensure_node_sdk_symlink_if_needed(&final_dir);
     Ok(())
 }
 
@@ -1973,7 +1972,7 @@ fn install_from_git_spec(
 
         let stage_dir = tmp_root.join("stage");
         let _ = fs::remove_dir_all(&stage_dir);
-        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk", "node_modules"])?;
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk"])?;
 
         let stage_bin_dir = tmp_root.join("bin");
         let built_bin = compile_plugin_in_staging(
@@ -2266,7 +2265,7 @@ fn install_resolved_entry_in(
 
         let stage_dir = tmp_root.join("stage");
         let _ = fs::remove_dir_all(&stage_dir);
-        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk", "node_modules"])?;
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk"])?;
 
         let stage_bin_dir = tmp_root.join("bin");
         let built_bin = compile_plugin_in_staging(

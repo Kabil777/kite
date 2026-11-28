@@ -73,7 +73,7 @@ KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linu
 - `wl-clipboard` (`wl-paste` / `wl-copy`) for built-in clipboard history and copying (`xclip` on X11)
 - `hyprctl`, `swaymsg`, or `niri` for the window switcher
 - `git` for installing plugins directly from Git/GitHub repositories (supports sparse `#subpath` checkout)
-- `python3`, `go`, `rustc`/`cargo`, `zig`, `node`, or `ruby` depending on installed external/SDK plugins
+- `python3`, `go`, `rustc`/`cargo`, or `zig` depending on installed external/SDK plugins
 - `JetBrainsMono Nerd Font` & `Noto Color Emoji` for glyphs/emojis (falls back to installed Nerd/Emoji fonts and `Adwaita` / `hicolor` icon themes)
 
 ### Build & Install
@@ -184,13 +184,13 @@ kite plugin install gh:Kabil777/kite_plugins#plugins/calculator  # Sparse-checko
 kite plugin update --build                             # Update by plugin.json version & rebuild compiled binaries
 kite plugin list                                       # List installed/linked plugins
 kite plugin info gopass                                # Inspect metadata, effective config, and dependencies
-kite sdk install all                                   # Install polyglot SDKs (go, rust, zig, node, ruby, python)
+kite sdk install all                                   # Install polyglot SDKs (go, rust, zig, python)
 kite sdk new my-plugin --lang go --with-catalog --with-git  # Scaffold plugin + catalogue.json + git repo
 kite config                                            # Print effective config with all defaults & plugin values
 kite theme list                                        # List built-in theme presets
 ```
 
-KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, `node`, `ruby`, and `python`. See [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
+KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, and `python`. See [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
 
 <details>
 <summary>Full CLI reference</summary>

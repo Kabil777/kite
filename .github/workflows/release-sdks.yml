@@ -28,16 +28,6 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-
       - name: Set up Zig
         uses: mlugg/setup-zig@v1
         with:
@@ -49,8 +39,6 @@ jobs:
           cargo test --manifest-path sdk/rust/Cargo.toml
           (cd sdk/go && go test -v ./...)
           (cd sdk/zig && zig build test)
-          ruby -c sdk/ruby/kite_plugin.rb
-          node --check sdk/node/index.mjs
 
       - name: Run cross-language SDK conformance suite & Go plugin example build
         run: |
@@ -78,8 +66,8 @@ jobs:
           VER: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p dist/stage-python
-          for lang in rust go node zig ruby; do
-            tar --exclude=target --exclude=.git --exclude=node_modules --exclude=.zig-cache --exclude=zig-out \
+          for lang in rust go zig; do
+            tar --exclude=target --exclude=.git --exclude=.zig-cache --exclude=zig-out \
               -czf "dist/kite-sdk-${lang}-${VER}.tar.gz" -C sdk "${lang}"
             cp "dist/kite-sdk-${lang}-${VER}.tar.gz" "dist/kite-sdk-${lang}.tar.gz"
           done

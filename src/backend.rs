@@ -671,22 +671,6 @@ fn resolve_manifest_entrypoint(plugin_dir: &Path) -> Option<(Vec<String>, Worker
                     };
                     return Some((vec![target.to_string_lossy().to_string()], WorkerProtocol::Ndjson));
                 }
-                "node" => {
-                    let entry = val
-                        .get("entry")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("plugin.mjs")
-                        .to_string();
-                    return Some((vec!["node".to_string(), entry], WorkerProtocol::Ndjson));
-                }
-                "ruby" => {
-                    let entry = val
-                        .get("entry")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("plugin.rb")
-                        .to_string();
-                    return Some((vec!["ruby".to_string(), entry], WorkerProtocol::Ndjson));
-                }
                 "python" => {
                     return Some((
                         vec![kite_python(), "-m".to_string(), "plugin_api".to_string()],
@@ -853,7 +837,7 @@ impl Api2Worker {
             && (argv[0].starts_with("./")
                 || argv[0].contains('/')
                 || Path::new(&argv[0]).starts_with(&managed_bin)))
-            && !matches!(argv[0].as_str(), "sh" | "node" | "ruby" | "python" | "python3");
+            && !matches!(argv[0].as_str(), "sh" | "python" | "python3");
         if needs_compile {
             let target_path = if Path::new(&argv[0]).is_absolute() {
                 PathBuf::from(&argv[0])
@@ -883,8 +867,6 @@ impl Api2Worker {
                 argv[0] = target_path.to_string_lossy().to_string();
             }
         }
-        let _ = crate::sdk::ensure_node_sdk_symlink_if_needed(plugin_dir);
-
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..])
             .current_dir(plugin_dir)
@@ -896,15 +878,6 @@ impl Api2Worker {
             .stderr(Stdio::inherit());
         if let Ok(pythonpath) = crate::commands::pythonpath_with_plugin_api(Some(plugin_dir)) {
             cmd.env("PYTHONPATH", pythonpath);
-        }
-        if let Some((rubylib, sdk_ruby)) = crate::sdk::rubylib_with_sdk() {
-            cmd.env("RUBYLIB", rubylib);
-            cmd.env("KITE_SDK_RUBY", sdk_ruby);
-        }
-        if let Ok(node_sdk) = crate::sdk::sdk_dir("node") {
-            if node_sdk.join("index.mjs").is_file() {
-                cmd.env("KITE_SDK_NODE", node_sdk);
-            }
         }
         let mut child = cmd
             .spawn()

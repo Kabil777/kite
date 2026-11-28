@@ -34,74 +34,6 @@ def assert_valid_event(resp: dict, label: str) -> None:
     assert resp.get('type') in ('ok', 'view', 'toast'), f'{label}: invalid event outcome {resp}'
 
 
-def test_node():
-    if not shutil.which('node'):
-        print('[SKIP] node not installed')
-        return
-    script = (
-        f"import {{ serve, Nodes, Results }} from {(ROOT / 'sdk' / 'node' / 'index.mjs').as_uri()!r};\n"
-        "serve(\n"
-        "  (q) => ({\n"
-        "    catalog: { layout: 'list_detail', selection_style: 'zoom' },\n"
-        "    results: [Results.copy('n1', 'Node Title', q, { preview: Nodes.markdown('m1', '# ' + q) })],\n"
-        "  }),\n"
-        "  (ev) => ({ type: 'toast', title: 'Submitted ' + (ev.inputs.name || '') }),\n"
-        ");\n"
-    )
-    proc = subprocess.run(
-        ['node', '--input-type=module', '-e', script],
-        input=json.dumps(SEARCH_PAYLOAD) + '\n' + json.dumps(EVENT_PAYLOAD) + '\n',
-        text=True,
-        capture_output=True,
-        env={**os.environ, 'KITE_PLUGIN_ID': 'conf-node'},
-        timeout=10,
-        check=True,
-    )
-    lines = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
-    assert len(lines) == 2
-    assert_valid_search(lines[0], 'node')
-    assert lines[0]['results'][0]['preview']['type'] == 'markdown'
-    assert_valid_event(lines[1], 'node')
-    assert lines[1]['title'] == 'Submitted alice'
-    print('[PASS] Node SDK conformance')
-
-
-def test_ruby():
-    if not shutil.which('ruby'):
-        print('[SKIP] ruby not installed')
-        return
-    code = f"""
-require {(str(ROOT / 'sdk' / 'ruby' / 'kite_plugin.rb'))!r}
-KitePlugin.serve(
-  on_search: ->(q, _h) {{
-    KitePlugin.view(
-      catalog: KitePlugin.catalog(layout: KitePlugin::Layout::LIST_DETAIL, selection_style: KitePlugin::SelectionStyle::ZOOM),
-      results: [KitePlugin.copy_result('r1', 'Ruby Title', q, preview: KitePlugin.markdown_node('m1', "# #{{q}}"))]
-    )
-  }},
-  on_event: ->(ev, _h) {{
-    {{ type: 'toast', title: "Submitted #{{ev[:inputs]['name']}}" }}
-  }}
-)
-"""
-    proc = subprocess.run(
-        ['ruby', '-e', code],
-        input=json.dumps(SEARCH_PAYLOAD) + '\n' + json.dumps(EVENT_PAYLOAD) + '\n',
-        text=True,
-        capture_output=True,
-        env={**os.environ, 'KITE_PLUGIN_ID': 'conf-ruby'},
-        timeout=10,
-        check=True,
-    )
-    lines = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
-    assert len(lines) == 2
-    assert_valid_search(lines[0], 'ruby')
-    assert lines[0]['results'][0]['preview']['type'] == 'markdown'
-    assert_valid_event(lines[1], 'ruby')
-    assert lines[1]['title'] == 'Submitted alice'
-    print('[PASS] Ruby SDK conformance')
-
-
 def test_go():
     if not shutil.which('go'):
         print('[SKIP] go not installed')
@@ -253,8 +185,6 @@ pub fn main(init: std.process.Init) !void {
 
 
 if __name__ == '__main__':
-    test_node()
-    test_ruby()
     test_go()
     test_rust()
     test_zig()
