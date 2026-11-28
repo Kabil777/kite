@@ -5,3 +5,5 @@
 /examples/go-ports/go-ports
 **/.zig-cache
 **/zig-out
+**/__pycache__/
+*.py[cod]
