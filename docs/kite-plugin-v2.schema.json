@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Kabil777/kite/blob/main/docs/kite-plugin-v2.schema.json",
+  "title": "KITE Plugin UI & Worker Protocol v2",
+  "description": "Canonical JSON/NDJSON contract shared across all KITE plugin SDKs (Rust, Go, Node/TS, Zig, Ruby, Python) and the KITE Rust/Qt6 host.",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/SearchRequest" },
+    { "$ref": "#/$defs/EventRequest" },
+    { "$ref": "#/$defs/SearchViewResponse" },
+    { "$ref": "#/$defs/EventOutcomeResponse" }
+  ],
+  "$defs": {
+    "Layout": {
+      "type": "string",
+      "enum": ["list", "grid", "strip", "list_detail", "emoji_grid"]
+    },
+    "SelectionStyle": {
+      "type": "string",
+      "enum": ["border", "fill", "zoom"]
+    },
+    "ActionKind": {
+      "type": "string",
+      "enum": ["noop", "copy", "open", "exec", "plugin_action", "activate", "clip", "clipboard", "web", "query", "back"]
+    },
+    "NodeType": {
+      "type": "string",
+      "enum": [
+        "column",
+        "row",
+        "form",
+        "label",
+        "type_label",
+        "icon",
+        "shortcut_hint",
+        "markdown",
+        "image_preview",
+        "text_input",
+        "select",
+        "list",
+        "button"
+      ]
+    },
+    "Catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "layout": { "$ref": "#/$defs/Layout" },
+        "placeholder": { "type": "string", "maxLength": 256 },
+        "empty": { "type": "string", "maxLength": 256 },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 24 },
+        "card_width": { "type": "integer", "minimum": 40, "maximum": 2048 },
+        "card_height": { "type": "integer", "minimum": 40, "maximum": 2048 },
+        "spacing": { "type": "integer", "minimum": 0, "maximum": 128 },
+        "show_search": { "type": "boolean" },
+        "show_footer": { "type": "boolean" },
+        "selection_style": { "$ref": "#/$defs/SelectionStyle" },
+        "filters": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "maxLength": 256 }
+        }
+      }
+    },
+    "Node": {
+      "type": "object",
+      "required": ["type", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "$ref": "#/$defs/NodeType" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "props": { "type": "object", "additionalProperties": true },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Node" }
+        },
+        "events": {
+          "type": "object",
+          "additionalProperties": { "type": "object" }
+        },
+        "accessibility_label": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "Result": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "icon": { "type": "string" },
+        "glyph": { "type": "string" },
+        "keywords": { "type": "string" },
+        "expression": { "type": "string" },
+        "kind": { "$ref": "#/$defs/ActionKind" },
+        "value": {},
+        "tag": { "type": "string", "maxLength": 256 },
+        "push": { "type": "boolean" },
+        "preview": {
+          "oneOf": [
+            { "$ref": "#/$defs/Node" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "MenuAction": {
+      "type": "object",
+      "required": ["id", "title", "action_type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string" },
+        "glyph": { "type": "string" },
+        "shortcut": { "type": "string", "maxLength": 64 },
+        "action_type": { "$ref": "#/$defs/ActionKind" },
+        "action_value": {},
+        "push": { "type": "boolean" }
+      }
+    },
+    "SearchRequest": {
+      "type": "object",
+      "required": ["op", "query"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "search" },
+        "query": { "type": "string" },
+        "settings": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "EventRequest": {
+      "type": "object",
+      "required": ["op", "result_id"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "event" },
+        "result_id": { "type": "string" },
+        "event": { "type": "string", "enum": ["activate", "submit", "change", "filter"] },
+        "value": {},
+        "inputs": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "query": { "type": "string" },
+        "settings": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "SearchViewResponse": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["ok", "error"] },
+        "results": { "type": "array", "maxItems": 240, "items": { "$ref": "#/$defs/Result" } },
+        "nodes": { "type": "array", "items": { "$ref": "#/$defs/Node" } },
+        "actions": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/MenuAction" } },
+        "filters": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+        "catalog": {
+          "oneOf": [
+            { "$ref": "#/$defs/Catalog" },
+            { "type": "null" }
+          ]
+        },
+        "error": { "type": ["string", "null"] },
+        "toast": { "type": ["string", "null"] }
+      }
+    },
+    "EventOutcomeResponse": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["ok", "view", "toast"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "is_error": { "type": "boolean" },
+        "results": { "type": "array", "maxItems": 240, "items": { "$ref": "#/$defs/Result" } },
+        "nodes": { "type": "array", "items": { "$ref": "#/$defs/Node" } },
+        "actions": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/MenuAction" } },
+        "filters": { "type": "array", "maxItems": 20, "items": { "type": "string" } },
+        "catalog": {
+          "oneOf": [
+            { "$ref": "#/$defs/Catalog" },
+            { "type": "null" }
+          ]
+        },
+        "error": { "type": ["string", "null"] },
+        "toast": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

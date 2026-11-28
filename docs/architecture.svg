@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="kite-architecture-title kite-architecture-desc" id="architecture-root">
-        <title id="kite-architecture-title">kite-shell and kite-plugins communication</title>
-        <desc id="kite-architecture-desc">Architecture showing how kite-shell discovers Python plugins from kite-plugins and communicates over a persistent JSON-RPC stdio pipe for input plugins and one-shot python3 processes with an injected plugin_api shim for search and tool plugins.</desc>
+<svg viewBox="0 0 1280 580" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc" id="architecture-root">
+        <title id="architecture-title">KITE System Architecture</title>
+        <desc id="architecture-desc">Three-tier architecture connecting the Qt6 Wayland launcher frontend and kite CLI through the KiteCore C ABI to native Rust backends and a persistent stdio worker pool running Python API v2 plugins.</desc>
         <defs>
-      <style>#architecture-root { --color-paper:   #2d3142;
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #architecture-root { --color-paper:   #2d3142;
       --color-ink:     #f5f5f5;
       --color-muted:   #bfc0c0;
       --color-accent:  #f08a59;
@@ -23,193 +24,195 @@
         <rect width="100%" height="100%" fill="#2d3142"/>
 
         <!-- Zones (drawn before arrows and nodes) -->
-        <rect x="40" y="48" width="516" height="524" rx="8"
+        <rect x="32" y="64" width="280" height="264" rx="8"
               fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
-        <rect x="236" y="52" width="124" height="12" rx="2" fill="#2d3142"/>
-        <text x="298" y="61" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
-              text-anchor="middle" letter-spacing="0.14em">KITE-SHELL HOST</text>
+        <rect x="112" y="68" width="120" height="12" rx="2" fill="#2d3142"/>
+        <text x="172" y="77" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">QT6 WAYLAND UI</text>
 
-        <rect x="596" y="48" width="240" height="524" rx="8"
+        <rect x="368" y="64" width="536" height="392" rx="8"
               fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
-        <rect x="664" y="52" width="104" height="12" rx="2" fill="#2d3142"/>
-        <text x="716" y="61" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
-              text-anchor="middle" letter-spacing="0.14em">IPC &amp; SHIM</text>
+        <rect x="548" y="68" width="176" height="12" rx="2" fill="#2d3142"/>
+        <text x="636" y="77" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">RUST CORE · LIBKITE_SHELL</text>
 
-        <rect x="876" y="48" width="360" height="524" rx="8"
+        <rect x="968" y="192" width="280" height="264" rx="8"
               fill="#f5f5f5" stroke="#f5f5f5" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
-        <rect x="1002" y="52" width="108" height="12" rx="2" fill="#2d3142"/>
-        <text x="1056" y="61" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace"
-              text-anchor="middle" letter-spacing="0.14em">KITE-PLUGINS</text>
+        <rect x="1028" y="196" width="160" height="12" rx="2" fill="#2d3142"/>
+        <text x="1108" y="205" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace"
+              text-anchor="middle" letter-spacing="0.14em">KITE_PLUGINS &amp; CATALOGS</text>
 
         <!-- Connectors (drawn before nodes) -->
-        <!-- 1. Discovery & Config -> InputPluginClient (SPAWN) -->
-        <path d="M 264,116 H 292 Q 300,116 300,124 V 168 Q 300,176 308,176 H 336"
-              fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#architecture-arrow)"/>
-
-        <!-- 2. Discovery & Config -> GTK4 UI & Key Hook (COMMANDS) -->
-        <line x1="136" y1="160" x2="136" y2="288"
+        <!-- 1. LauncherWindow -> kite-layer-shell (SURFACE) -->
+        <line x1="172" y1="224" x2="172" y2="176"
               stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#architecture-arrow)"/>
 
-        <!-- 3. GTK4 UI & Key Hook -> InputPluginClient (KEY EVENT) -->
-        <path d="M 196,288 V 212 Q 196,204 204,204 H 336"
-              fill="none" stroke="#f08a59" stroke-width="1.4" marker-end="url(#architecture-arrow-accent)"/>
+        <!-- 2. kite CLI -> LauncherWindow (SPAWN · DMENU) -->
+        <line x1="172" y1="352" x2="172" y2="304"
+              stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#architecture-arrow)"/>
 
-        <!-- 4. InputPluginClient -> GTK4 UI & Key Hook (MODE · CUR) -->
-        <path d="M 436,224 V 296 Q 436,304 428,304 H 264"
-              fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
-
-        <!-- 5. GTK4 UI & Key Hook -> Backend Runner (QUERY / ACT) -->
-        <path d="M 264,336 H 292 Q 300,336 300,344 V 416 Q 300,424 308,424 H 336"
-              fill="none" stroke="#739fdf" stroke-width="1.2" marker-end="url(#architecture-arrow-link)"/>
-
-        <!-- 6. Backend Runner -> GTK4 UI & Key Hook (RESULTS) -->
-        <path d="M 336,452 H 172 Q 164,452 164,444 V 352"
-              fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
-
-        <!-- 7. InputPluginClient -> JSON-RPC 2.0 Pipe (JSON-RPC) -->
-        <line x1="536" y1="192" x2="616" y2="192"
+        <!-- 3. LauncherWindow -> KiteCore C ABI (C ABI FFI) -->
+        <line x1="292" y1="264" x2="392" y2="264"
               stroke="#f08a59" stroke-width="1.4" marker-end="url(#architecture-arrow-accent)"/>
 
-        <!-- 8. JSON-RPC 2.0 Pipe -> Input Role Plugin (INPUT_KEY) -->
-        <line x1="816" y1="192" x2="896" y2="192"
+        <!-- 4. KiteCore C ABI -> Native Backends (NATIVE CALL) -->
+        <line x1="492" y1="224" x2="492" y2="176"
+              stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#architecture-arrow)"/>
+
+        <!-- 5. Config & Catalog -> KiteCore C ABI (YAML RELOAD) -->
+        <line x1="492" y1="352" x2="492" y2="304"
+              stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
+
+        <!-- 6. KiteCore C ABI -> Api2Worker Pool (DISPATCH) -->
+        <line x1="592" y1="264" x2="680" y2="264"
               stroke="#f08a59" stroke-width="1.4" marker-end="url(#architecture-arrow-accent)"/>
 
-        <!-- 9. Backend Runner -> plugin_api Shim (PYTHON3 -C) -->
-        <line x1="536" y1="432" x2="616" y2="432"
+        <!-- 7. Api2Worker Pool -> External Plugins (NDJSON REQ) -->
+        <line x1="880" y1="248" x2="988" y2="248"
               stroke="#739fdf" stroke-width="1.2" marker-end="url(#architecture-arrow-link)"/>
 
-        <!-- 10. plugin_api Shim -> Search / Tool Plugins (CALL API2) -->
-        <line x1="816" y1="432" x2="896" y2="432"
+        <!-- 8. External Plugins -> Api2Worker Pool (VIEW · TOAST) -->
+        <line x1="988" y1="280" x2="880" y2="280"
+              stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
+
+        <!-- 9. kite CLI -> Config & Catalog (CLI · PKG) -->
+        <line x1="292" y1="392" x2="392" y2="392"
+              stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#architecture-arrow)"/>
+
+        <!-- 10. Config & Catalog -> Remote Catalogs (FETCH ZIP) -->
+        <line x1="592" y1="404" x2="988" y2="404"
               stroke="#739fdf" stroke-width="1.2" marker-end="url(#architecture-arrow-link)"/>
 
-        <!-- 11. Search / Tool Plugins -> Backend Runner (JSON STDOUT) -->
-        <path d="M 1056,472 V 512 Q 1056,520 1048,520 H 444 Q 436,520 436,512 V 472"
+        <!-- 11. Config & Catalog -> Api2Worker Pool (PLUGIN CFG) -->
+        <path d="M 592,376 H 772 Q 780,376 780,368 V 304"
               fill="none" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
 
         <!-- Arrow labels (opaque paper mask, 8px clear of stroke) -->
-        <rect x="274" y="96" width="48" height="12" rx="2" fill="#2d3142"/>
-        <text x="298" y="105" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SPAWN</text>
+        <rect x="180" y="194" width="56" height="12" rx="2" fill="#2d3142"/>
+        <text x="208" y="203" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SURFACE</text>
 
-        <rect x="68" y="218" width="60" height="12" rx="2" fill="#2d3142"/>
-        <text x="98" y="227" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">COMMANDS</text>
+        <rect x="180" y="322" width="96" height="12" rx="2" fill="#2d3142"/>
+        <text x="228" y="331" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SPAWN · DMENU</text>
 
-        <rect x="234" y="184" width="64" height="12" rx="2" fill="#2d3142"/>
-        <text x="266" y="193" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">KEY EVENT</text>
+        <rect x="308" y="244" width="68" height="12" rx="2" fill="#2d3142"/>
+        <text x="342" y="253" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">C ABI FFI</text>
 
-        <rect x="312" y="312" width="76" height="12" rx="2" fill="#2d3142"/>
-        <text x="350" y="321" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MODE · CUR</text>
+        <rect x="500" y="194" width="80" height="12" rx="2" fill="#2d3142"/>
+        <text x="540" y="203" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NATIVE CALL</text>
 
-        <rect x="308" y="374" width="76" height="12" rx="2" fill="#2d3142"/>
-        <text x="346" y="383" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">QUERY / ACT</text>
+        <rect x="500" y="322" width="80" height="12" rx="2" fill="#2d3142"/>
+        <text x="540" y="331" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">YAML RELOAD</text>
 
-        <rect x="220" y="432" width="60" height="12" rx="2" fill="#2d3142"/>
-        <text x="250" y="441" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESULTS</text>
+        <rect x="606" y="244" width="60" height="12" rx="2" fill="#2d3142"/>
+        <text x="636" y="253" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DISPATCH</text>
 
-        <rect x="546" y="172" width="60" height="12" rx="2" fill="#2d3142"/>
-        <text x="576" y="181" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">JSON-RPC</text>
+        <rect x="896" y="228" width="76" height="12" rx="2" fill="#2d3142"/>
+        <text x="934" y="237" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NDJSON REQ</text>
 
-        <rect x="822" y="172" width="68" height="12" rx="2" fill="#2d3142"/>
-        <text x="856" y="181" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">INPUT_KEY</text>
+        <rect x="892" y="288" width="84" height="12" rx="2" fill="#2d3142"/>
+        <text x="934" y="297" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">VIEW · TOAST</text>
 
-        <rect x="542" y="412" width="68" height="12" rx="2" fill="#2d3142"/>
-        <text x="576" y="421" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PYTHON3 -C</text>
+        <rect x="308" y="372" width="68" height="12" rx="2" fill="#2d3142"/>
+        <text x="342" y="381" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CLI · PKG</text>
 
-        <rect x="822" y="412" width="68" height="12" rx="2" fill="#2d3142"/>
-        <text x="856" y="421" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CALL API2</text>
+        <rect x="816" y="384" width="68" height="12" rx="2" fill="#2d3142"/>
+        <text x="850" y="393" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">FETCH ZIP</text>
 
-        <rect x="676" y="500" width="80" height="12" rx="2" fill="#2d3142"/>
-        <text x="716" y="509" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">JSON STDOUT</text>
+        <rect x="648" y="356" width="76" height="12" rx="2" fill="#2d3142"/>
+        <text x="686" y="365" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PLUGIN CFG</text>
 
         <!-- Nodes (opaque paper mask + styled box) -->
-        <!-- 1. Discovery & Config (store) -->
-        <rect x="64" y="96" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="64" y="96" width="200" height="64" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05"/>
-        <rect x="72" y="104" width="28" height="12" rx="2" fill="none" stroke="#bfc0c0" stroke-width="0.8" stroke-opacity="0.50"/>
-        <text x="86" y="113" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CFG</text>
-        <text x="164" y="132" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Discovery &amp; Config</text>
-        <text x="164" y="148" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">commands.rs · plugin.json</text>
+        <!-- 1. kite-layer-shell (backend) -->
+        <rect x="52" y="96" width="240" height="80" rx="6" fill="#2d3142"/>
+        <rect x="52" y="96" width="240" height="80" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <rect x="60" y="102" width="28" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="74" y="111" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">SYS</text>
+        <text x="172" y="138" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">kite-layer-shell</text>
+        <text x="172" y="154" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">wlr-layer-shell · blur</text>
 
-        <!-- 2. GTK4 UI & Key Hook (input) -->
-        <rect x="64" y="288" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="64" y="288" width="200" height="64" rx="6" fill="#bfc0c0" stroke="#949eb2" stroke-width="1" fill-opacity="0.10"/>
-        <rect x="72" y="296" width="24" height="12" rx="2" fill="none" stroke="#949eb2" stroke-width="0.8" stroke-opacity="0.50"/>
-        <text x="84" y="305" fill="#949eb2" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">UI</text>
-        <text x="164" y="324" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">GTK4 UI &amp; Key Hook</text>
-        <text x="164" y="340" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">main.rs · Search · Footer</text>
+        <!-- 2. LauncherWindow (user) -->
+        <rect x="52" y="224" width="240" height="80" rx="6" fill="#2d3142"/>
+        <rect x="52" y="224" width="240" height="80" rx="6" fill="#f5f5f5" stroke="#949eb2" stroke-width="1" fill-opacity="0.03"/>
+        <rect x="60" y="230" width="24" height="12" rx="2" fill="none" stroke="#949eb2" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="72" y="239" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">UI</text>
+        <text x="172" y="266" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">LauncherWindow</text>
+        <text x="172" y="282" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Qt6 · Search · Markdown · Palette</text>
 
-        <!-- 3. InputPluginClient (focal 1) -->
-        <rect x="336" y="160" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="336" y="160" width="200" height="64" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
-        <rect x="344" y="168" width="28" height="12" rx="2" fill="none" stroke="#f08a59" stroke-width="0.8" stroke-opacity="0.50"/>
-        <text x="358" y="177" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">IPC</text>
-        <text x="436" y="196" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">InputPluginClient</text>
-        <text x="436" y="212" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">input_plugin.rs · live</text>
+        <!-- 3. kite CLI (input / CLI) -->
+        <rect x="52" y="352" width="240" height="80" rx="6" fill="#2d3142"/>
+        <rect x="52" y="352" width="240" height="80" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05"/>
+        <rect x="60" y="358" width="28" height="12" rx="2" fill="none" stroke="#bfc0c0" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="74" y="367" fill="#bfc0c0" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">CLI</text>
+        <text x="172" y="394" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">kite CLI</text>
+        <text x="172" y="410" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">launch · dmenu · Assuan pinentry</text>
 
-        <!-- 4. Backend Runner (focal 2) -->
-        <rect x="336" y="408" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="336" y="408" width="200" height="64" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
-        <rect x="344" y="416" width="32" height="12" rx="2" fill="none" stroke="#f08a59" stroke-width="0.8" stroke-opacity="0.50"/>
-        <text x="360" y="425" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXEC</text>
-        <text x="436" y="444" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Backend Runner</text>
-        <text x="436" y="460" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">backend.rs · one-shot</text>
+        <!-- 4. Native Backends (backend) -->
+        <rect x="392" y="96" width="200" height="80" rx="6" fill="#2d3142"/>
+        <rect x="392" y="96" width="200" height="80" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <rect x="400" y="102" width="32" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="416" y="111" fill="#f5f5f5" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">CORE</text>
+        <text x="492" y="138" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Native Backends</text>
+        <text x="492" y="154" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">apps · clip DB · emoji · win</text>
 
-        <!-- 5. JSON-RPC 2.0 Pipe (backend) -->
-        <rect x="616" y="160" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="616" y="160" width="200" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
-        <rect x="624" y="168" width="36" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="642" y="177" fill="#f5f5f5" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STDIO</text>
-        <text x="716" y="196" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">JSON-RPC 2.0 Pipe</text>
-        <text x="716" y="212" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">stdin ↔ stdout NDJSON</text>
+        <!-- 5. KiteCore C ABI (focal 1) -->
+        <rect x="392" y="224" width="200" height="80" rx="6" fill="#2d3142"/>
+        <rect x="392" y="224" width="200" height="80" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
+        <rect x="400" y="230" width="28" height="12" rx="2" fill="none" stroke="#f08a59" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="414" y="239" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">FFI</text>
+        <text x="492" y="266" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">KiteCore C ABI</text>
+        <text x="492" y="282" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">ffi.rs · vim.rs · nucleo</text>
 
-        <!-- 6. plugin_api Shim (backend) -->
-        <rect x="616" y="408" width="200" height="64" rx="6" fill="#2d3142"/>
-        <rect x="616" y="408" width="200" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
-        <rect x="624" y="416" width="32" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.40"/>
-        <text x="640" y="425" fill="#f5f5f5" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SHIM</text>
-        <text x="716" y="444" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">plugin_api Shim</text>
-        <text x="716" y="460" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sys.modules['plugin_api']</text>
+        <!-- 6. Config & Catalog (store) -->
+        <rect x="392" y="352" width="200" height="80" rx="6" fill="#2d3142"/>
+        <rect x="392" y="352" width="200" height="80" rx="6" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05"/>
+        <rect x="400" y="358" width="28" height="12" rx="2" fill="none" stroke="#bfc0c0" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="414" y="367" fill="#bfc0c0" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">CFG</text>
+        <text x="492" y="394" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Config &amp; Catalog</text>
+        <text x="492" y="410" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">config.yaml · catalog.rs</text>
 
-        <!-- 7. Input Role Plugin (external) -->
-        <rect x="896" y="160" width="320" height="64" rx="6" fill="#2d3142"/>
-        <rect x="896" y="160" width="320" height="64" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
-        <rect x="904" y="168" width="28" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.35"/>
-        <text x="918" y="177" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">VIM</text>
-        <text x="1056" y="196" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Input Role Plugin</text>
-        <text x="1056" y="212" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">vim · initialize / input_key / stage_changed</text>
+        <!-- 7. Api2Worker Pool (focal 2) -->
+        <rect x="680" y="224" width="200" height="80" rx="6" fill="#2d3142"/>
+        <rect x="680" y="224" width="200" height="80" rx="6" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
+        <rect x="688" y="230" width="32" height="12" rx="2" fill="none" stroke="#f08a59" stroke-width="0.8" stroke-opacity="0.40"/>
+        <text x="704" y="239" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">POOL</text>
+        <text x="780" y="266" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Api2Worker Pool</text>
+        <text x="780" y="282" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">backend.rs · persistent I/O</text>
 
-        <!-- 8. Search / Tool Plugins (external) -->
-        <rect x="896" y="408" width="320" height="64" rx="6" fill="#2d3142"/>
-        <rect x="896" y="408" width="320" height="64" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
-        <rect x="904" y="416" width="32" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.35"/>
-        <text x="920" y="425" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">API2</text>
-        <text x="1056" y="444" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Search / Tool Plugins</text>
-        <text x="1056" y="460" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">calculator · gopass · search() / handle_event()</text>
+        <!-- 8. External Plugins (external) -->
+        <rect x="988" y="224" width="240" height="80" rx="6" fill="#2d3142"/>
+        <rect x="988" y="224" width="240" height="80" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
+        <rect x="996" y="230" width="32" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.35"/>
+        <text x="1012" y="239" fill="#bfc0c0" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">API2</text>
+        <text x="1108" y="266" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">External Plugins</text>
+        <text x="1108" y="282" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">plugin_api.py · calc · gopass</text>
+
+        <!-- 9. Remote Catalogs (external) -->
+        <rect x="988" y="352" width="240" height="80" rx="6" fill="#2d3142"/>
+        <rect x="988" y="352" width="240" height="80" rx="6" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
+        <rect x="996" y="358" width="28" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.35"/>
+        <text x="1010" y="367" fill="#bfc0c0" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SRC</text>
+        <text x="1108" y="394" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Remote Catalogs</text>
+        <text x="1108" y="410" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">catalogue.json · GitHub zip</text>
 
         <!-- Legend strip -->
-        <line x1="40" y1="616" x2="1240" y2="616" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.10"/>
-        <text x="40" y="636" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+        <line x1="32" y1="508" x2="1248" y2="508" stroke="#f5f5f5" stroke-width="0.8" stroke-opacity="0.10"/>
+        <text x="32" y="528" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
 
-        <rect x="40" y="656" width="14" height="10" rx="2" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
-        <text x="60" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Focal runner</text>
+        <rect x="32" y="542" width="16" height="12" rx="2" fill="#f08a59" stroke="#f08a59" stroke-width="1" fill-opacity="0.10"/>
+        <text x="56" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Focal bridge / worker pool</text>
 
-        <rect x="172" y="656" width="14" height="10" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
-        <text x="192" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">IPC / Shim</text>
+        <rect x="240" y="542" width="16" height="12" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="264" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Native Rust / Qt subsystem</text>
 
-        <rect x="304" y="656" width="14" height="10" rx="2" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
-        <text x="324" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Python plugin</text>
+        <rect x="448" y="542" width="16" height="12" rx="2" fill="#f5f5f5" stroke="#f5f5f5" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
+        <text x="472" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">External plugin / source</text>
 
-        <rect x="448" y="656" width="14" height="10" rx="2" fill="#f5f5f5" stroke="#bfc0c0" stroke-width="1" fill-opacity="0.05"/>
-        <text x="468" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Config / Store</text>
+        <line x1="656" y1="548" x2="684" y2="548" stroke="#f08a59" stroke-width="1.4" marker-end="url(#architecture-arrow-accent)"/>
+        <text x="692" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Hot path (FFI / dispatch)</text>
 
-        <rect x="596" y="656" width="14" height="10" rx="2" fill="#bfc0c0" stroke="#949eb2" stroke-width="1" fill-opacity="0.10"/>
-        <text x="616" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">UI / Input</text>
+        <line x1="864" y1="548" x2="892" y2="548" stroke="#739fdf" stroke-width="1.2" marker-end="url(#architecture-arrow-link)"/>
+        <text x="900" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">IPC / HTTP fetch</text>
 
-        <line x1="724" y1="661" x2="752" y2="661" stroke="#f08a59" stroke-width="1.4" marker-end="url(#architecture-arrow-accent)"/>
-        <text x="760" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Persistent input IPC</text>
-
-        <line x1="904" y1="661" x2="932" y2="661" stroke="#739fdf" stroke-width="1.2" marker-end="url(#architecture-arrow-link)"/>
-        <text x="940" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">One-shot search/event</text>
-
-        <line x1="1096" y1="661" x2="1124" y2="661" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
-        <text x="1132" y="664" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Return / response</text>
+        <line x1="1044" y1="548" x2="1072" y2="548" stroke="#bfc0c0" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-arrow)"/>
+        <text x="1080" y="551" fill="#bfc0c0" font-size="9" font-family="'Geist', system-ui, sans-serif">Response / config</text>
       </svg>

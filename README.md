@@ -1,97 +1,223 @@
-# kite-shell
+<div align="center">
 
-A fast Wayland/GTK4 launcher (`kite-shell`) with a companion plugin manager CLI (`kite`). Single-shot UI: opens on keybind and closes on launch or `Esc`, so nothing lingers in the background.
+<img src="assets/icons/kite.png" alt="KITE logo" width="128" />
+
+# KITE
+
+**A fast, Wayland-native command launcher and workflow hub built for Linux engineers.**
+
+*Rust core · Qt6 `wlr-layer-shell` UI · Built-in clipboard history · `dmenu` & GPG `pinentry` · Optional Vim mode*
+
+[Preview](#preview) · [Features](#features) · [Installation](#installation) · [Shortcuts](#shortcuts) · [Themes](#themes--configuration) · [Plugins & CLI](#plugins--kite-cli) · [Roadmap](SPEC.md)
+
+</div>
+
+---
+
+KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linux, DevOps, SRE, and Data Engineering workflows. It opens instantly on a keybind, runs without background browser or Node.js runtimes, and exits cleanly when done.
+
+## Preview
+
+<p align="center">
+  <img src="assets/screenshots/preview-qt.png" alt="KITE Qt6 launcher root view" width="48%" />
+  <img src="assets/screenshots/preview-apps.png" alt="Application search and favorites" width="48%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/preview-math.png" alt="Calculator and unit conversions" width="48%" />
+  <img src="assets/screenshots/preview-emoji.png" alt="Emoji picker grid" width="48%" />
+</p>
+<p align="center">
+  <img src="assets/screenshots/preview-panel.png" alt="Split detail preview panel" width="48%" />
+  <img src="assets/screenshots/preview-web.png" alt="Web search suggestions" width="48%" />
+</p>
+
+<details>
+<summary>Action Palette preview</summary>
+
+<p align="center">
+  <img src="assets/screenshots/preview-actions.png" alt="KITE Action Palette" width="340" />
+</p>
+
+</details>
+
+---
 
 ## Features
 
-- **App Search**: Searches desktop entries and ranks results by frecency.
-- **Built-in Modes**: Clipboard History (`;`), Emoji Picker (`"`), Window Switcher (Hyprland, Sway, Niri), File Browser, Web Search (`?`), and Calculator (`=`).
-- **Plugin Marketplace & `kite` CLI**: Browse, install, update, toggle, and manage plugin dependencies from the built-in `Plugin marketplace` view or via `kite`.
-- **Input Plugins (`role: "input"`)**: Persistent input-bar plugins that intercept keystrokes and drive custom cursor, selection, and footer mode indicator states.
-- **Live Config Reload**: Edits saved to `~/.config/kite/config.yaml` apply immediately.
+- **Instant Fuzzy App & Command Search** — Desktop entry indexing, `nucleo-matcher` scoring, frecency ranking, custom aliases, and pinned favorites.
+- **Built-in Clipboard Manager (`;`)** — Zero-dependency SQLite + blob history powered by `kite clipboard-watch` (`wl-paste --watch`). Groups entries under **Pinned** and **Suggestions**, supports type filters (`Text`, `Image`, `File Path`, `Link`, `Color`, `Pinned Only`), live previews, and automatic exclusion of password-manager secrets (`x-kde-passwordManagerHint`).
+- **Wayland Window Switcher & File Browser** — Jump to open windows on Hyprland, Sway, or Niri, and browse local directories with keyboard-first navigation.
+- **Calculator (`=`), Web Search (`?`), & Emoji (`"`)** — Natural-language math, unit/currency/timezone conversions, color math, Google search suggestions, and emoji grid copy.
+- **Drop-in `dmenu` & GPG `pinentry-kite`** — Replace `rofi`/`fuzzel` in shell scripts with `kite dmenu`, and handle GnuPG passphrases natively through `pinentry-kite`.
+- **Built-in Themes & Live YAML Reload** — Switch between 12 built-in theme presets (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, etc.), override any individual color, and hot-reload geometry, Wayland `ext-background-effect-v1` blur, opacity, fonts, and keybinds.
+- **Optional Modal Vim Mode** — Disabled by default (`vim.enabled: false`); opt into `Normal`, `Insert`, `Visual`, and `:ex` command modes with per-mode keybinds and non-overlapping shortcuts.
+- **Plugin Marketplace & `kite` CLI** — Discover, install, update, and configure plugins from the in-app `Plugin marketplace` or terminal, with official packages in [kite_plugins](https://github.com/Kabil777/kite_plugins).
 
-## Quick Shortcuts
+---
 
-| Key / Prefix | Action |
-| --- | --- |
-| `;` | Clipboard history |
-| `"` | Emoji picker |
-| `?` | Web search suggestions |
-| `=` | Calculator |
-| `Ctrl+K` | Open actions menu |
-| `Ctrl+D` | Toggle favorite |
-| `Ctrl+U` | Clear search input |
-| `Ctrl+N` / `Ctrl+P` | Next / previous result |
-| `Tab` / `Shift+Tab` | Next / previous result |
-| `↑` / `↓` / `←` / `→` | List and grid navigation (left/right when input is empty) |
-| `Ctrl+,` | Open `config.yaml` |
-| `Esc` | Close menu, pop stage, or exit |
+## Installation
 
-## Requirements & Installation
+### Prerequisites
 
 **Build dependencies:**
+- `rustc` & `cargo`
+- `cmake` (3.21+) & `ninja`
+- `qt6-base` & `qt6-wayland` (6.5+, including `WaylandClientPrivate` and `WaylandScannerTools`)
+- `wayland`, `wayland-protocols`, `sqlite` (`libsqlite3`)
 
-- `rustc` and `cargo`
-- `gtk4` (`4.8+`)
-- `gtk4-layer-shell`
-
-**Optional runtime tools:**
-
-- `cliphist` and `wl-copy` (or `xclip` on X11) for clipboard history and copying
+**Runtime tools (optional, by feature):**
+- `wl-clipboard` (`wl-paste` / `wl-copy`) for built-in clipboard history and copying (`xclip` on X11)
 - `hyprctl`, `swaymsg`, or `niri` for the window switcher
-- `python3` for Python plugins
-- `JetBrainsMono Nerd Font` and `Noto Color Emoji` for glyphs and emojis
+- `python3` for external plugins (`calculator`, `gopass`, `hyprland-wallpapers`)
+- `JetBrainsMono Nerd Font` & `Noto Color Emoji` for UI glyphs and emojis
 
-**Build & install** `kite-shell` and `kite` to `~/.local/bin/`:
+### Build & Install
 
 ```sh
+git clone https://github.com/Kabil777/kite.git
+cd kite
 ./install.sh
 ```
 
-**Hyprland keybind** (`~/.config/hypr/hyprland.conf`):
+`./install.sh` compiles the Rust core (`libkite_shell.a`), CLI (`kite`), Qt6 frontend (`kite-shell`), and Wayland layer-shell plugin, then:
+- Installs `kite`, `kite-shell`, and the `pinentry-kite` symlink to `~/.local/bin/`
+- Installs `libkite-layer-shell.so` and assets to `~/.local/lib/kite-shell/` and `~/.local/share/kite-shell/`
+- Seeds `~/.config/kite/config.yaml` from [src/defaults.yaml](src/defaults.yaml) on first install (preserving any existing config)
+- Installs and enables `~/.config/systemd/user/kite-clipboard.service` for `kite clipboard-watch`
 
+### Compositor Keybind
+
+**Hyprland** (`~/.config/hypr/hyprland.conf`):
 ```ini
 bind = $mainMod, SPACE, exec, kite-shell
 ```
 
-## Plugins, Marketplace & `kite` CLI Reference
+**Sway / Niri**: bind a shortcut to `kite-shell` (or `kite`).
 
-### How Plugins Work
+---
 
-`kite-shell` supports two plugin roles:
+## Shortcuts
 
-- **Search & tool plugins**: Run on demand for queries or sub-views (e.g., **Calculator**, **Passwords (Gopass)**, **Hyprland Wallpapers**).
-- **Input plugins (`role: "input"`)**: Persistent session plugins attached to the input bar that intercept keystrokes, control text/cursor/selection state, and update the footer mode badge.
+### Mode Prefixes
 
-Browse and toggle plugins inside the launcher via **`Plugin marketplace`**, or manage them from the terminal with `kite`. Plugins are discovered from:
+| Prefix | Mode |
+| --- | --- |
+| `;` | Built-in Clipboard History |
+| `=` | Calculator & unit/currency/timezone conversions |
+| `?` | Web search suggestions |
+| `"` | Emoji & symbol grid |
 
-1. `~/.config/kite/plugin/` — local checkouts or symlinks (takes priority)
-2. `~/.local/share/kite/plugins/` — catalog installs managed by `kite`
+### Navigation & Actions
 
-Browse official packages in [kite_plugins](https://github.com/Kabil777/kite_plugins).
+| Key | Standard Mode | Vim Normal Mode (`vim.enabled: true`) |
+| --- | --- | --- |
+| `Enter` | Launch / Copy / Open | Launch / Copy / Open |
+| `↑` / `↓` / `Ctrl+N` / `Ctrl+P` / `Tab` | Move selection | Move selection (`j` / `k` also move, `gg` / `G` jump) |
+| `Ctrl+K` / `Alt+Enter` | Open Action Palette | Open Action Palette |
+| `Ctrl+D` / `Ctrl+Shift+D` | Toggle favorite | `Ctrl+Shift+D` toggles favorite (`Ctrl+D` scrolls half page down) |
+| `Ctrl+U` / `Ctrl+Shift+U` | Clear search input | `Ctrl+Shift+U` clears input (`Ctrl+U` scrolls half page up) |
+| `Ctrl+L` / `Ctrl+F` | Open filter menu | Open filter menu (`/` also opens filter menu) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+I` | Copy title / Copy result ID | Copy title / Copy result ID |
+| `Ctrl+,` | Edit `~/.config/kite/config.yaml` | Edit `~/.config/kite/config.yaml` |
+| `Esc` | Close popup, pop stage, or exit | Close popup, pop stage, or exit (`:` enters Ex mode) |
 
-### `kite` CLI Reference
+---
+
+## Built-in Tools
+
+### Built-in Clipboard Manager
+KITE manages its own Wayland clipboard history in `~/.local/share/kite/clipboard/` (`history.sqlite` + `blobs/`) with no external `cliphist` requirement:
+- Captures text, links, file URIs (`text/uri-list`), hex colors, and images (`PNG`, `JPEG`, `WEBP`, `GIF`, `BMP`, `TIFF`) with automatic dimension detection.
+- Excludes entries marked with `x-kde-passwordManagerHint` or `application/x-password`.
+- Groups items under **Pinned** and **Suggestions** headers, with keyboard shortcuts (also listed in the `Ctrl+K` Action Palette):
+  - `Ctrl+Shift+P` — Pin / Unpin item
+  - `Ctrl+Shift+X` — Delete selected entry
+  - `Ctrl+Shift+Backspace` — Clear unpinned history
+  - `Ctrl+Alt+Backspace` — Clear all history
+- Or manage entries from the CLI:
+
+```sh
+kite clipboard list
+kite clipboard pin <id>
+kite clipboard delete <id>
+kite clipboard clear          # keeps pinned items (add --all to clear everything)
+```
+
+### `dmenu` Mode
+Use `kite dmenu` (or `kite-shell --dmenu`) as a drop-in Wayland menu for shell scripts:
+
+```sh
+printf "staging\nproduction\n" | kite dmenu -p "Deploy target" --only-match
+kite dmenu --password -p "Vault passphrase" < /dev/null
+```
+
+Supported flags: `-p`/`--prompt <text>`, `-l`/`--lines <n>`, `-i`/`--insensitive`, `--index`, `--only-match`, `--password`.
+
+### GPG Pinentry (`pinentry-kite`)
+Enable native Wayland GPG passphrase prompts in `~/.config/kite/config.yaml`:
+
+```yaml
+pinentry:
+  enabled: true
+```
+
+KITE automatically configures `~/.gnupg/gpg-agent.conf` and `~/.config/pinentry/preexec` cleanly on startup (and restores prior settings if disabled).
+
+---
+
+## Plugins & `kite` CLI
+
+Install and manage plugins from the in-app **Plugin marketplace** or via the `kite` CLI. Local symlinks in `~/.config/kite/plugin/<id>` take priority over catalog installs in `~/.local/share/kite/plugins/<id>` and are untouched by updates.
+
+```sh
+kite source refresh                  # Refresh catalog indexes
+kite catalog list                    # List available plugins
+kite plugin install calculator       # Install a plugin (--install-deps to resolve deps)
+kite plugin list                     # List installed/linked plugins
+kite plugin info gopass              # Inspect metadata, effective config, and dependencies
+kite config                          # Print effective config with all defaults & plugin values
+kite config defaults                 # Print raw built-in & plugin defaults
+kite theme list                      # List built-in theme presets
+```
+
+<details>
+<summary>Full CLI reference</summary>
 
 | Command | Description |
 | --- | --- |
 | `kite` / `kite launch` | Launch `kite-shell` |
-| `kite source list` | List configured catalog sources |
-| `kite source add <name> <url-or-path>` | Add or update a `catalogue.json` source |
-| `kite source remove <name>` | Remove a catalog source |
-| `kite source refresh [name]` | Refresh cached catalog indexes |
-| `kite catalog list [--source <name>]` | List available plugins from catalogs |
-| `kite catalog search <query>` | Search plugins across catalogs |
-| `kite plugin list` | List installed plugins, origin, and enabled state |
-| `kite plugin info <id>` | Show plugin metadata, effective config, and dependency status |
-| `kite plugin config <id>` | Print a plugin's default `config.yaml` |
-| `kite plugin install <id> [--install-deps \| --no-deps] [-y]` | Install from catalog and optionally resolve CLI/pip deps |
-| `kite plugin update [id] [--install-deps \| --no-deps] [-y]` | Update installed catalog plugins (skips symlinked dev plugins) |
-| `kite plugin deps <id> [--install] [-y]` | Check or install missing CLI/pip dependencies |
-| `kite plugin uninstall <id>` | Remove an installed plugin |
+| `kite dmenu [options]` | Run in dmenu mode |
+| `kite pinentry` | Run GPG Assuan pinentry loop |
+| `kite clipboard-watch` | Run built-in Wayland clipboard watcher |
+| `kite clipboard [list\|pin\|delete\|clear]` | Manage built-in clipboard history |
+| `kite config [effective\|defaults\|path] [--json]` | Print full resolved/default config including all installed plugin values |
+| `kite theme list` | List built-in theme presets and active palette |
+| `kite source list\|add\|remove\|refresh` | Manage catalog sources |
+| `kite catalog list\|search` | Browse and search catalog plugins |
+| `kite plugin list\|info\|config\|deps` | Inspect plugins and check/install dependencies |
+| `kite plugin install\|update\|uninstall` | Install, update, or remove plugins |
 
-## Configuration
+</details>
 
-Settings live in `~/.config/kite/config.yaml` (`XDG_CONFIG_HOME` supported). Defaults come from [src/defaults.yaml](src/defaults.yaml):
+---
+
+## Themes & Configuration
+
+Settings live in `~/.config/kite/config.yaml` (`XDG_CONFIG_HOME` supported) and are populated with all defaults from [src/defaults.yaml](src/defaults.yaml) on initial install or first run.
+
+### Built-in Themes
+
+Select any built-in theme preset under `theme:` (`kite theme list` to view all presets) and optionally override individual keys under `colors:`:
+
+```yaml
+theme: tokyo-night
+colors:
+  accent: '#ff9e64' # overrides only accent on top of tokyo-night
+```
+
+Available presets: `default`, `catppuccin-mocha`, `catppuccin-latte`, `tokyo-night`, `gruvbox-dark`, `nord`, `dracula`, `rose-pine`, `kanagawa`, `one-dark`, `everforest-dark`, `solarized-dark`.
+
+### Core Options
 
 ```yaml
 window:
@@ -100,52 +226,38 @@ window:
   padding: 8
   radius: 8
   opacity: 0.92
+  blur: true # Wayland ext-background-effect-v1 blur (visible when opacity < 1.0)
 
-search:
-  height: 72
-  padding: 18
-  font_family: Adwaita Sans
-  font_size: 20
-  placeholder: Search for apps and commands…
+clipboard:
+  backend: builtin # builtin | cliphist
+  max_items: 500
+  max_size_mb: 32
+  ignore_sensitive: true
+  auto_watch: true
+  copy_command: auto
 
-results:
-  row_height: 48
-  layout: inline # inline | stacked
-  padding: 12
-  gap: 0
-  limit: 60
-  font_family: JetBrainsMono Nerd Font
-  font_size: 16
-
-icons:
-  theme: Adwaita
-  size: 28
-  search_size: 20
-
-footer:
-  visible: true
-  height: 46
-
-colors:
-  background: "#232428"
-  search: "#2a2b30"
-  selected: "#373940"
-  text: "#f1f2f5"
-  muted: "#a1a4af"
-  border: "#41434b"
-  accent: "#8fb9ff"
-
-plugins: {}
+vim:
+  enabled: false # Set true to enable modal Vim keybindings
+  start_mode: insert
 ```
 
-## Architecture
+Run `kite config` to inspect the complete effective YAML (including every core default and every installed plugin's resolved settings), or `kite config defaults` for raw built-in defaults.
 
-![kite-shell and kite-plugins architecture](docs/architecture.svg)
+---
 
-`kite-shell` uses two Python execution paths: `input_plugin.rs` keeps a persistent JSON-RPC stdio pipe alive for `role: "input"` plugins (low-latency key handling and footer state), while `backend.rs` spawns one-shot `python3` processes with an injected `plugin_api` shim for search and tool plugins. See the interactive diagram in [docs/architecture.html](docs/architecture.html).
+## Architecture & Roadmap
+
+![KITE Architecture](docs/architecture.svg)
+
+- **Rust Core (`src/`)** — Config, themes & live reload (`config.rs`, `watcher.rs`), ranking & favorites (`ranking.rs`, `favorites.rs`), SQLite clipboard engine (`clipboard.rs`), modal input controller (`vim.rs`), plugin host & catalog (`backend.rs`, `catalog.rs`), and C FFI (`ffi.rs`).
+- **Qt6 Frontend (`qt/`)** — `wlr-layer-shell` integration (`shell_plugin/`), Wayland background blur (`blur_helper.cpp`), virtualized list/grid views, `DetailPanel`, `ActionPalette`, `FilterMenu`, `MarkdownView`, and `MarketplacePanel`.
+
+For architectural details and the Linux / DevOps / SRE / Data Engineering plugin roadmap, see **[SPEC.md](SPEC.md)** and [docs/architecture.html](docs/architecture.html).
 
 ## Development
 
 ```sh
-cargo test
+cargo test --no-default-features --lib --bin kite
+./install.sh
+KITE_NO_AUTO_WATCH=1 kite-shell --self-test
 ```
