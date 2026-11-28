@@ -73,6 +73,8 @@ pub struct InstallMeta {
     pub archive_url: String,
     #[serde(default)]
     pub subpath: Option<String>,
+    #[serde(default)]
+    pub git_commit: Option<String>,
     pub installed_at: u64,
 }
 
@@ -163,6 +165,20 @@ pub fn managed_plugin_root() -> PathBuf {
         .join("kite/plugins")
 }
 
+pub fn managed_bin_root() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.local/share"))
+        .join("kite/bin")
+}
+
+fn bin_root_for(managed_root: &Path) -> PathBuf {
+    if managed_root == managed_plugin_root() {
+        managed_bin_root()
+    } else {
+        managed_root.parent().unwrap_or(managed_root).join("bin")
+    }
+}
+
 pub fn catalog_cache_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         PathBuf::from(xdg).join("kite/catalogs")
@@ -226,7 +242,7 @@ fn normalize_local_url(raw: &str) -> Option<PathBuf> {
     None
 }
 
-fn fetch_bytes(url_or_path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch_bytes(url_or_path: &str) -> Result<Vec<u8>, String> {
     if let Some(local) = normalize_local_url(url_or_path) {
         let target = if local.is_dir() {
             local.join("catalogue.json")
@@ -264,15 +280,513 @@ fn cache_path_for(source_name: &str) -> PathBuf {
     catalog_cache_dir().join(format!("{}.json", source_name))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitRepoSpec {
+    repo_url: String,
+    subpath: Option<String>,
+}
+
+impl GitRepoSpec {
+    fn canonical_archive_url(&self) -> String {
+        if self.repo_url.starts_with("git+") {
+            self.repo_url.clone()
+        } else {
+            format!("git+{}", self.repo_url)
+        }
+    }
+}
+
+fn validate_relative_subpath(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(None);
+    }
+    let clean = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    if clean.starts_with('/') || clean.contains("..") || clean.contains('\\') || clean.contains('\0') {
+        return Err(format!("Unsafe plugin subpath '{}'", raw));
+    }
+    Ok(Some(clean.to_string()))
+}
+
+fn split_subpath(raw: &str) -> (&str, Option<String>) {
+    match raw.split_once('#') {
+        Some((a, b)) => (a, validate_relative_subpath(b).ok().flatten()),
+        None => (raw, None),
+    }
+}
+
+fn parse_github_owner_repo(repo_url: &str) -> Option<(String, String)> {
+    let clean = repo_url
+        .trim()
+        .strip_prefix("git+")
+        .unwrap_or(repo_url.trim())
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(repo_url.trim().trim_end_matches('/'));
+    let rest = clean
+        .strip_prefix("https://github.com/")
+        .or_else(|| clean.strip_prefix("http://github.com/"))
+        .or_else(|| clean.strip_prefix("git@github.com:"))?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+fn parse_direct_git_spec(raw: &str, allow_short_owner_repo: bool) -> Option<GitRepoSpec> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    let (base, subpath) = split_subpath(trimmed);
+    if let Some(rest) = base
+        .strip_prefix("gh:")
+        .or_else(|| base.strip_prefix("github:"))
+    {
+        let clean = rest.trim_matches('/').trim_end_matches(".git");
+        let mut segs = clean.split('/');
+        let owner = segs.next()?;
+        let repo = segs.next()?;
+        if owner.is_empty() || repo.is_empty() || segs.next().is_some() {
+            return None;
+        }
+        return Some(GitRepoSpec {
+            repo_url: format!("https://github.com/{}/{}", owner, repo),
+            subpath,
+        });
+    }
+
+    if let Some(rest) = base.strip_prefix("git+") {
+        if rest.starts_with('-') || rest.is_empty() {
+            return None;
+        }
+        return Some(GitRepoSpec {
+            repo_url: rest.to_string(),
+            subpath,
+        });
+    }
+
+    if (base.starts_with("https://")
+        || base.starts_with("http://")
+        || base.starts_with("ssh://")
+        || base.starts_with("git@")
+        || base.starts_with("file://"))
+        && (base.contains("github.com")
+            || base.contains("gitlab.com")
+            || base.contains("codeberg.org")
+            || base.ends_with(".git")
+            || base.starts_with("ssh://")
+            || base.starts_with("git@")
+            || Path::new(base.strip_prefix("file://").unwrap_or(base)).join(".git").exists()
+            || Path::new(base.strip_prefix("file://").unwrap_or(base)).join("HEAD").is_file())
+    {
+        return Some(GitRepoSpec {
+            repo_url: base.to_string(),
+            subpath,
+        });
+    }
+
+    if allow_short_owner_repo && !base.starts_with('.') && !base.starts_with('/') {
+        let clean = base.trim_matches('/');
+        if let Some((owner, repo)) = clean.split_once('/') {
+            if !repo.contains('/') && !owner.is_empty() && !repo.is_empty() {
+                let is_known_source = configured_sources().iter().any(|s| s.name == owner);
+                if !is_known_source {
+                    return Some(GitRepoSpec {
+                        repo_url: format!("https://github.com/{}/{}", owner, repo),
+                        subpath,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn clone_git_repo(
+    repo_url: &str,
+    subpath: Option<&str>,
+    dest: &Path,
+) -> Result<Option<String>, String> {
+    let clean_url = repo_url.strip_prefix("git+").unwrap_or(repo_url);
+    if clean_url.starts_with('-') {
+        return Err("Invalid git repository URL".to_string());
+    }
+
+    let mut cloned = false;
+    if let Some(sub) = subpath {
+        let mut cmd = Command::new("git");
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        cmd.args(["clone", "--depth", "1", "--filter=blob:none", "--sparse", "--"]);
+        cmd.arg(clean_url).arg(dest);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let sc = Command::new("git")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .arg("-C")
+                    .arg(dest)
+                    .args(["sparse-checkout", "set", "--", sub])
+                    .output();
+                if sc.as_ref().is_ok_and(|o| o.status.success()) {
+                    cloned = true;
+                }
+            }
+        }
+        if !cloned {
+            let _ = fs::remove_dir_all(dest);
+        }
+    }
+
+    if !cloned {
+        let mut cmd = Command::new("git");
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        cmd.args(["clone", "--depth", "1", "--"]);
+        cmd.arg(clean_url).arg(dest);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to run git clone: {}", e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git clone failed for '{}': {}",
+                clean_url,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(dest)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(head)
+}
+
+fn entry_from_manifest(
+    id_hint: Option<&str>,
+    val: &serde_json::Value,
+    source_url: String,
+    archive_url: String,
+    subpath: Option<String>,
+    default_config_url: Option<String>,
+    tag_version: Option<&str>,
+) -> Result<CatalogPluginEntry, String> {
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .or(id_hint)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    validate_plugin_id(&id)?;
+    let name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&id)
+        .to_string();
+    let description = val
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let manifest_ver = val
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let _ = tag_version;
+    let version = manifest_ver.unwrap_or("0.1.0").to_string();
+    let author = val
+        .get("author")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let glyph = val
+        .get("glyph")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let requires = val
+        .get("requires")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let pip_requires = val
+        .get("pip_requires")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let packages = val
+        .get("packages")
+        .and_then(|v| v.as_object())
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| {
+                    v.as_array().map(|arr| {
+                        (
+                            k.clone(),
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect(),
+                        )
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(CatalogPluginEntry {
+        id,
+        name,
+        description,
+        version,
+        author,
+        api_version: val.get("api_version").and_then(|v| v.as_i64()).unwrap_or(2) as i32,
+        glyph,
+        source: source_url,
+        archive_url,
+        subpath,
+        sha256: None,
+        default_config_url,
+        requires,
+        pip_requires,
+        packages,
+    })
+}
+
+fn hydrate_git_spec(id_hint: Option<&str>, spec: &GitRepoSpec) -> Result<CatalogPluginEntry, String> {
+    if let Some((owner, repo)) = parse_github_owner_repo(&spec.repo_url) {
+        let sub = spec
+            .subpath
+            .as_deref()
+            .map(|s| format!("{}/", s.trim_matches('/')))
+            .unwrap_or_default();
+        let raw_manifest = format!(
+            "https://raw.githubusercontent.com/{}/{}/HEAD/{}plugin.json",
+            owner, repo, sub
+        );
+        if let Ok(bytes) = fetch_bytes(&raw_manifest) {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let raw_cfg = format!(
+                    "https://raw.githubusercontent.com/{}/{}/HEAD/{}config.yaml",
+                    owner, repo, sub
+                );
+                return entry_from_manifest(
+                    id_hint,
+                    &val,
+                    spec.repo_url.clone(),
+                    spec.canonical_archive_url(),
+                    spec.subpath.clone(),
+                    Some(raw_cfg),
+                    None,
+                );
+            }
+        }
+    }
+    // Fallback: shallow clone to read upstream plugin.json directly for non-GitHub hosts
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("kite-hydrate-{}-{}", std::process::id(), nanos));
+    let _ = fs::remove_dir_all(&tmp);
+    let clone_res = clone_git_repo(&spec.repo_url, spec.subpath.as_deref(), &tmp);
+    let res = clone_res.and_then(|_| {
+        let pkg_dir = match &spec.subpath {
+            Some(s) => tmp.join(s),
+            None => tmp.clone(),
+        };
+        let raw = fs::read_to_string(pkg_dir.join("plugin.json"))
+            .map_err(|e| format!("Missing plugin.json in {}: {}", spec.repo_url, e))?;
+        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        entry_from_manifest(
+            id_hint,
+            &val,
+            spec.repo_url.clone(),
+            spec.canonical_archive_url(),
+            spec.subpath.clone(),
+            None,
+            None,
+        )
+    });
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
+fn hydrate_pointer_entry(
+    id_hint: Option<&str>,
+    pointer: &str,
+    catalog_url: &str,
+) -> Result<CatalogPluginEntry, String> {
+    if let Some(spec) = parse_direct_git_spec(pointer, true) {
+        return hydrate_git_spec(id_hint, &spec);
+    }
+
+    // Relative pointer inside catalog source directory/URL (e.g. "./plugins/calculator")
+    let rel = validate_relative_subpath(pointer)?
+        .ok_or_else(|| format!("Invalid relative plugin pointer '{}'", pointer))?;
+
+    if let Some(local_src) = normalize_local_url(catalog_url) {
+        let base_dir = if local_src.is_file() {
+            local_src.parent().unwrap_or(Path::new(".")).to_path_buf()
+        } else {
+            local_src
+        };
+        let pkg_dir = base_dir.join(&rel);
+        let raw = fs::read_to_string(pkg_dir.join("plugin.json"))
+            .map_err(|e| format!("Missing {}: {}", pkg_dir.join("plugin.json").display(), e))?;
+        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let base_str = base_dir.to_string_lossy().to_string();
+        return entry_from_manifest(
+            id_hint,
+            &val,
+            base_str.clone(),
+            base_str,
+            Some(rel),
+            None,
+            None,
+        );
+    }
+
+    if let Some(tail) = catalog_url.strip_prefix("https://raw.githubusercontent.com/") {
+        let segs: Vec<&str> = tail.split('/').collect();
+        if segs.len() >= 4 {
+            let owner = segs[0];
+            let repo = segs[1];
+            let branch = segs[2];
+            let catalog_dir = if segs.len() > 4 {
+                format!("{}/", segs[3..segs.len() - 1].join("/"))
+            } else {
+                String::new()
+            };
+            let full_sub = format!("{}{}", catalog_dir, rel);
+            let raw_manifest = format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}/plugin.json",
+                owner, repo, branch, full_sub
+            );
+            let raw_cfg = format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}/config.yaml",
+                owner, repo, branch, full_sub
+            );
+            let bytes = fetch_bytes(&raw_manifest)?;
+            let val: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let spec = GitRepoSpec {
+                repo_url: format!("https://github.com/{}/{}", owner, repo),
+                subpath: Some(full_sub.clone()),
+            };
+            return entry_from_manifest(
+                id_hint,
+                &val,
+                spec.repo_url.clone(),
+                spec.canonical_archive_url(),
+                Some(full_sub),
+                Some(raw_cfg),
+                None,
+            );
+        }
+    }
+
+    let base_url = catalog_url
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or(catalog_url);
+    let manifest_url = format!("{}/{}/plugin.json", base_url, rel);
+    let cfg_url = format!("{}/{}/config.yaml", base_url, rel);
+    let bytes = fetch_bytes(&manifest_url)?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    entry_from_manifest(
+        id_hint,
+        &val,
+        catalog_url.to_string(),
+        manifest_url,
+        Some(rel),
+        Some(cfg_url),
+        None,
+    )
+}
+
+pub(crate) fn parse_catalog_doc(bytes: &[u8], source_url: &str) -> Result<CatalogDoc, String> {
+    if let Ok(doc) = serde_json::from_slice::<CatalogDoc>(bytes) {
+        return Ok(doc);
+    }
+    let root: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let schema = root.get("schema").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+    let name = root
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut plugins = Vec::new();
+
+    match root.get("plugins") {
+        Some(serde_json::Value::Object(map)) => {
+            for (id, ptr_val) in map {
+                if let Some(ptr) = ptr_val.as_str() {
+                    match hydrate_pointer_entry(Some(id), ptr, source_url) {
+                        Ok(entry) => plugins.push(entry),
+                        Err(err) => eprintln!("Warning: skipped plugin pointer '{}': {}", id, err),
+                    }
+                }
+            }
+        }
+        Some(serde_json::Value::Array(arr)) => {
+            for item in arr {
+                if let Some(ptr) = item.as_str() {
+                    if let Ok(entry) = hydrate_pointer_entry(None, ptr, source_url) {
+                        plugins.push(entry);
+                    }
+                } else if let Some(ptr) = item
+                    .get("git")
+                    .or_else(|| item.get("repo"))
+                    .and_then(|v| v.as_str())
+                {
+                    let id_hint = item.get("id").and_then(|v| v.as_str());
+                    if let Ok(entry) = hydrate_pointer_entry(id_hint, ptr, source_url) {
+                        plugins.push(entry);
+                    }
+                } else if let Ok(entry) = serde_json::from_value::<CatalogPluginEntry>(item.clone()) {
+                    plugins.push(entry);
+                }
+            }
+        }
+        _ => return Err("Catalog missing 'plugins' object or array".to_string()),
+    }
+
+    plugins.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(CatalogDoc {
+        schema,
+        name,
+        plugins,
+    })
+}
+
 pub fn refresh_source(src: &CatalogSource) -> Result<CatalogDoc, String> {
     let bytes = fetch_bytes(&src.url)?;
-    let doc: CatalogDoc = serde_json::from_slice(&bytes)
+    let doc = parse_catalog_doc(&bytes, &src.url)
         .map_err(|e| format!("Invalid catalogue.json from '{}': {}", src.name, e))?;
     let cpath = cache_path_for(&src.name);
     if let Some(parent) = cpath.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&cpath, &bytes).map_err(|e| e.to_string())?;
+    let cached_bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+    fs::write(&cpath, cached_bytes).map_err(|e| e.to_string())?;
     Ok(doc)
 }
 
@@ -380,7 +894,7 @@ pub fn query_catalog_cached_only() -> Vec<ResolvedCatalogEntry> {
                 local
             };
             if let Ok(bytes) = fs::read(&target) {
-                if let Ok(doc) = serde_json::from_slice::<CatalogDoc>(&bytes) {
+                if let Ok(doc) = parse_catalog_doc(&bytes, &src.url) {
                     for entry in doc.plugins {
                         out.push(ResolvedCatalogEntry {
                             source_name: src.name.clone(),
@@ -485,13 +999,23 @@ pub fn load_marketplace_snapshot() -> Vec<MarketplacePluginInfo> {
         let cat = catalog_by_id.get(&ins.id);
 
         let update_available = if !ins.is_symlink {
-            cat.and_then(|c| {
-                if !c.entry.version.is_empty() && c.entry.version != ins.version {
-                    Some(c.entry.version.clone())
-                } else {
-                    None
-                }
-            })
+            if let Some(local_ver) = ins
+                .meta
+                .as_ref()
+                .filter(|m| m.source_name == "local")
+                .and_then(|m| read_manifest_version(&PathBuf::from(&m.archive_url)))
+            {
+                is_version_newer(&local_ver, &ins.version).then_some(local_ver)
+            } else {
+                cat.and_then(|c| {
+                    let cand = effective_catalog_entry_version(&c.entry);
+                    if !cand.is_empty() && is_version_newer(&cand, &ins.version) {
+                        Some(cand)
+                    } else {
+                        None
+                    }
+                })
+            }
         } else {
             None
         };
@@ -647,6 +1171,9 @@ pub fn list_installed_plugins() -> Vec<InstalledPlugin> {
             continue;
         };
         for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let path = entry.path();
             let manifest_path = path.join("plugin.json");
             if !manifest_path.is_file() {
@@ -677,12 +1204,22 @@ pub fn list_installed_plugins() -> Vec<InstalledPlugin> {
             let meta = fs::read_to_string(path.join(".install_meta.json"))
                 .ok()
                 .and_then(|s| serde_json::from_str::<InstallMeta>(&s).ok());
-            let version = val
+            let manifest_ver = val
                 .get("version")
                 .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| meta.as_ref().map(|m| m.version.clone()))
-                .unwrap_or_else(|| "local".to_string());
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let meta_ver = meta
+                .as_ref()
+                .map(|m| m.version.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let version = match (manifest_ver, meta_ver) {
+                (Some(mv), Some(cv)) => newer_version_string(&mv, &cv),
+                (Some(mv), None) => mv,
+                (None, Some(cv)) => cv,
+                (None, None) => "local".to_string(),
+            };
             let (enabled, _) = effective_plugin_config(&id, &path, Some(&cfg));
 
             list.push(InstalledPlugin {
@@ -748,7 +1285,7 @@ pub fn get_plugin_default_config_yaml(target: &str) -> Result<String, String> {
     Err(format!("Default config.yaml not found for '{}'", target))
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     let out = Command::new("sha256sum")
         .arg(path)
         .output()
@@ -764,7 +1301,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "Unexpected sha256sum output".to_string())
 }
 
-fn check_archive_paths_safe(paths: &[String]) -> Result<(), String> {
+pub(crate) fn check_archive_paths_safe(paths: &[String]) -> Result<(), String> {
     for p in paths {
         let trimmed = p.trim();
         if trimmed.is_empty() {
@@ -780,12 +1317,54 @@ fn check_archive_paths_safe(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+/// Reject symlinks, hardlinks, FIFOs, and device nodes from `tar -tvzf` / `unzip -Z` listings.
+pub(crate) fn check_archive_modes_safe(listing: &str, is_zip: bool) -> Result<(), String> {
+    for line in listing.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_zip
+            && (trimmed.starts_with("Archive:")
+                || trimmed.starts_with("Zip file size:")
+                || trimmed
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_digit())
+                    .unwrap_or(false))
+        {
+            continue;
+        }
+        let token = trimmed.split_whitespace().next().unwrap_or("");
+        if token.len() < 10 {
+            continue;
+        }
+        let first = token.chars().next().unwrap();
+        let allowed = if is_zip {
+            matches!(first, '-' | 'd' | '?')
+        } else {
+            matches!(first, '-' | 'd')
+        };
+        if !allowed {
+            return Err(format!("Unsafe non-regular archive entry rejected: {}", trimmed));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn copy_dir_recursive_excluding(
+    src: &Path,
+    dst: &Path,
+    skip_names: &[&str],
+) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == "__pycache__" || name_str == ".git" {
+        if name_str == "__pycache__"
+            || name_str == ".git"
+            || skip_names.iter().any(|s| *s == name_str.as_ref())
+        {
             continue;
         }
         let s_path = entry.path();
@@ -795,7 +1374,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
             return Err(format!("Refusing symlink inside plugin package: {}", s_path.display()));
         }
         if meta.is_dir() {
-            copy_dir_recursive(&s_path, &d_path)?;
+            copy_dir_recursive_excluding(&s_path, &d_path, skip_names)?;
         } else if meta.is_file() {
             fs::copy(&s_path, &d_path).map_err(|e| e.to_string())?;
             #[cfg(unix)]
@@ -848,38 +1427,661 @@ fn locate_extracted_package(extract_root: &Path, plugin_id: &str, subpath: Optio
     None
 }
 
-pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
-    let resolved = find_catalog_entry(target)?;
-    let entry = &resolved.entry;
+fn parse_version_parts(raw: &str) -> (Vec<u64>, String) {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let (core, suffix) = match trimmed.split_once('-') {
+        Some((c, s)) => (c, s.to_string()),
+        None => (trimmed, String::new()),
+    };
+    let nums = core
+        .split('.')
+        .map(|seg| seg.parse::<u64>().unwrap_or(0))
+        .collect();
+    (nums, suffix)
+}
 
-    // Protect manual source symlinks in ~/.config/kite/plugin/<id>
-    let user_link = user_plugin_root().join(&entry.id);
+pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (pa, sa) = parse_version_parts(a);
+    let (pb, sb) = parse_version_parts(b);
+    let len = pa.len().max(pb.len());
+    for i in 0..len {
+        let va = *pa.get(i).unwrap_or(&0);
+        let vb = *pb.get(i).unwrap_or(&0);
+        if va != vb {
+            return va.cmp(&vb);
+        }
+    }
+    match (sa.is_empty(), sb.is_empty()) {
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        _ => sa.cmp(&sb),
+    }
+}
+
+pub(crate) fn is_version_newer(candidate: &str, current: &str) -> bool {
+    let c = candidate.trim();
+    let cur = current.trim();
+    if c.is_empty() {
+        return false;
+    }
+    if cur.is_empty() || cur == "local" {
+        return true;
+    }
+    compare_versions(c, cur).is_gt()
+}
+
+fn newer_version_string(a: &str, b: &str) -> String {
+    if compare_versions(a, b).is_ge() {
+        a.to_string()
+    } else {
+        b.to_string()
+    }
+}
+
+fn read_manifest_version(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join("plugin.json")).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn effective_catalog_entry_version(entry: &CatalogPluginEntry) -> String {
+    if let Some(local) = normalize_local_url(&entry.archive_url) {
+        let pkg = if local.join("plugin.json").is_file() {
+            Some(local)
+        } else {
+            entry
+                .subpath
+                .as_deref()
+                .map(|s| local.join(s))
+                .filter(|p| p.join("plugin.json").is_file())
+        };
+        if let Some(dir) = pkg {
+            if let Some(mv) = read_manifest_version(&dir) {
+                return if entry.version.is_empty() {
+                    mv
+                } else {
+                    newer_version_string(&mv, &entry.version)
+                };
+            }
+        }
+    }
+    entry.version.clone()
+}
+
+fn resolve_target_binary_rel(manifest: &serde_json::Value, plugin_id: &str) -> Result<String, String> {
+    let raw_ep = manifest
+        .get("entrypoint")
+        .or_else(|| manifest.get("command"))
+        .and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s.trim().to_string()),
+            serde_json::Value::Array(arr) => arr
+                .first()
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string()),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("./{}", plugin_id));
+
+    let clean = raw_ep.strip_prefix("./").unwrap_or(&raw_ep);
+    if clean.is_empty()
+        || clean.starts_with('/')
+        || clean.contains("..")
+        || clean.contains('\0')
+    {
+        return Err(format!("Unsafe entrypoint binary path '{}' in plugin.json", raw_ep));
+    }
+    Ok(clean.to_string())
+}
+
+fn detect_build_sdk(stage_dir: &Path, manifest: &serde_json::Value) -> Option<&'static str> {
+    if let Some(raw_sdk) = manifest.get("sdk").and_then(|v| v.as_str()) {
+        if let Ok(norm) = crate::sdk::normalize_lang(raw_sdk) {
+            if matches!(norm, "go" | "rust" | "zig") {
+                return Some(norm);
+            }
+            return None;
+        }
+    }
+    if stage_dir.join("go.mod").is_file() {
+        Some("go")
+    } else if stage_dir.join("Cargo.toml").is_file() {
+        Some("rust")
+    } else if stage_dir.join("build.zig").is_file() {
+        Some("zig")
+    } else {
+        None
+    }
+}
+
+fn rewrite_relative_sdk_path_in_file(
+    file_path: &Path,
+    stage_dir: &Path,
+    marker_key: &str,
+    sdk_path: &Path,
+) -> Result<(), String> {
+    let Ok(content) = fs::read_to_string(file_path) else {
+        return Ok(());
+    };
+    let sdk_str = sdk_path.to_string_lossy();
+    let mut changed = false;
+    let mut out = Vec::new();
+    for line in content.lines() {
+        if line.contains(marker_key) {
+            if let Some(start_q) = line.find('"') {
+                if let Some(rel_end) = line[start_q + 1..].find('"') {
+                    let old_path = &line[start_q + 1..start_q + 1 + rel_end];
+                    let resolved = Path::new(old_path);
+                    let exists = if resolved.is_absolute() {
+                        resolved.exists()
+                    } else {
+                        stage_dir.join(resolved).exists()
+                    };
+                    if !exists {
+                        let new_line = format!(
+                            "{}\"{}\"{}",
+                            &line[..start_q],
+                            sdk_str,
+                            &line[start_q + 1 + rel_end + 1..]
+                        );
+                        out.push(new_line);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if changed {
+        fs::write(file_path, out.join("\n") + "\n").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn extract_cargo_package_name(cargo_toml: &Path, fallback: &str) -> String {
+    let Ok(content) = fs::read_to_string(cargo_toml) else {
+        return fallback.to_string();
+    };
+    let mut in_package = false;
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_package = t == "[package]";
+            continue;
+        }
+        if in_package && t.starts_with("name") {
+            if let Some(s) = t.find('"') {
+                if let Some(e) = t[s + 1..].find('"') {
+                    let val = t[s + 1..s + 1 + e].trim();
+                    if !val.is_empty() {
+                        return val.to_string();
+                    }
+                }
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+pub(crate) fn compile_plugin_in_staging(
+    stage_dir: &Path,
+    managed_bin_dir: Option<&Path>,
+    plugin_id: &str,
+    manifest: &serde_json::Value,
+    force_rebuild: bool,
+) -> Result<Option<PathBuf>, String> {
+    let Some(lang) = detect_build_sdk(stage_dir, manifest) else {
+        return Ok(None);
+    };
+    let has_explicit_ep = manifest.get("entrypoint").is_some() || manifest.get("command").is_some();
+    let bin_path = if has_explicit_ep {
+        let rel_bin = resolve_target_binary_rel(manifest, plugin_id)?;
+        stage_dir.join(&rel_bin)
+    } else if let Some(bin_dir) = managed_bin_dir {
+        bin_dir.join(plugin_id)
+    } else {
+        stage_dir.join(plugin_id)
+    };
+    if !force_rebuild && is_executable_file(&bin_path) {
+        return Ok(Some(bin_path));
+    }
+    if let Some(parent) = bin_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let sdk_path = crate::sdk::ensure_sdk_installed(lang)?;
+
+    match lang {
+        "go" => {
+            if !command_exists_in_path("go") {
+                return Err(format!(
+                    "Go toolchain ('go') is required to compile '{}' from source",
+                    plugin_id
+                ));
+            }
+            let go_mod = stage_dir.join("go.mod");
+            if go_mod.is_file() {
+                if let Ok(mod_txt) = fs::read_to_string(&go_mod) {
+                    let has_working_local_replace = mod_txt.lines().any(|line| {
+                        let t = line.trim();
+                        if let Some((_, rhs)) = t.split_once("=>") {
+                            if t.contains("github.com/Kabil777/kite/sdk/go") {
+                                let p = Path::new(rhs.trim());
+                                return if p.is_absolute() {
+                                    p.is_dir()
+                                } else {
+                                    stage_dir.join(p).is_dir()
+                                };
+                            }
+                        }
+                        false
+                    });
+                    if mod_txt.contains("github.com/Kabil777/kite/sdk/go") && !has_working_local_replace {
+                        let edit_out = Command::new("go")
+                            .args([
+                                "mod",
+                                "edit",
+                                &format!(
+                                    "-replace=github.com/Kabil777/kite/sdk/go={}",
+                                    sdk_path.display()
+                                ),
+                            ])
+                            .current_dir(stage_dir)
+                            .output()
+                            .map_err(|e| format!("Failed to update go.mod replace: {}", e))?;
+                        if !edit_out.status.success() {
+                            return Err(format!(
+                                "go mod edit failed for '{}': {}",
+                                plugin_id,
+                                String::from_utf8_lossy(&edit_out.stderr).trim()
+                            ));
+                        }
+                    }
+                }
+            }
+            let build_out = Command::new("go")
+                .args(["build", "-buildvcs=false", "-o"])
+                .arg(&bin_path)
+                .arg(".")
+                .current_dir(stage_dir)
+                .output()
+                .map_err(|e| format!("Failed to run 'go build': {}", e))?;
+            if !build_out.status.success() {
+                return Err(format!(
+                    "Failed to compile Go plugin '{}': {}",
+                    plugin_id,
+                    String::from_utf8_lossy(&build_out.stderr).trim()
+                ));
+            }
+        }
+        "rust" => {
+            if !command_exists_in_path("cargo") {
+                return Err(format!(
+                    "Rust toolchain ('cargo') is required to compile '{}' from source",
+                    plugin_id
+                ));
+            }
+            let cargo_toml = stage_dir.join("Cargo.toml");
+            rewrite_relative_sdk_path_in_file(&cargo_toml, stage_dir, "kite-plugin", &sdk_path)?;
+            let build_out = Command::new("cargo")
+                .args(["build", "--release", "--manifest-path"])
+                .arg(&cargo_toml)
+                .output()
+                .map_err(|e| format!("Failed to run 'cargo build': {}", e))?;
+            if !build_out.status.success() {
+                return Err(format!(
+                    "Failed to compile Rust plugin '{}': {}",
+                    plugin_id,
+                    String::from_utf8_lossy(&build_out.stderr).trim()
+                ));
+            }
+            let pkg_name = extract_cargo_package_name(&cargo_toml, plugin_id);
+            let built = stage_dir.join("target/release").join(&pkg_name);
+            let fallback_built = stage_dir.join("target/release").join(plugin_id);
+            let src_bin = if built.is_file() {
+                built
+            } else if fallback_built.is_file() {
+                fallback_built
+            } else {
+                return Err(format!(
+                    "Compiled Rust binary not found under target/release for '{}'",
+                    plugin_id
+                ));
+            };
+            if src_bin != bin_path {
+                fs::copy(&src_bin, &bin_path).map_err(|e| e.to_string())?;
+            }
+            let _ = fs::remove_dir_all(stage_dir.join("target"));
+        }
+        "zig" => {
+            if !command_exists_in_path("zig") {
+                return Err(format!(
+                    "Zig toolchain ('zig') is required to compile '{}' from source",
+                    plugin_id
+                ));
+            }
+            let zon = stage_dir.join("build.zig.zon");
+            rewrite_relative_sdk_path_in_file(&zon, stage_dir, ".path", &sdk_path)?;
+            let build_out = Command::new("zig")
+                .args(["build", "-Doptimize=ReleaseSafe"])
+                .current_dir(stage_dir)
+                .output()
+                .map_err(|e| format!("Failed to run 'zig build': {}", e))?;
+            if !build_out.status.success() {
+                return Err(format!(
+                    "Failed to compile Zig plugin '{}': {}",
+                    plugin_id,
+                    String::from_utf8_lossy(&build_out.stderr).trim()
+                ));
+            }
+            let out_bin_dir = stage_dir.join("zig-out/bin");
+            let expected = out_bin_dir.join(plugin_id);
+            let built_bin = if expected.is_file() {
+                expected
+            } else {
+                fs::read_dir(&out_bin_dir)
+                    .ok()
+                    .and_then(|it| it.flatten().map(|e| e.path()).find(|p| p.is_file()))
+                    .ok_or_else(|| {
+                        format!(
+                            "Compiled Zig binary not found under zig-out/bin for '{}'",
+                            plugin_id
+                        )
+                    })?
+            };
+            if built_bin != bin_path {
+                fs::copy(&built_bin, &bin_path).map_err(|e| e.to_string())?;
+                let _ = fs::remove_dir_all(stage_dir.join("zig-out"));
+            }
+            let _ = fs::remove_dir_all(stage_dir.join(".zig-cache"));
+        }
+        _ => return Ok(None),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(Some(bin_path))
+}
+
+fn check_user_symlink_guard(user_root: &Path, plugin_id: &str) -> Result<(), String> {
+    let user_link = user_root.join(plugin_id);
     if let Ok(meta) = fs::symlink_metadata(&user_link) {
         if meta.file_type().is_symlink() {
             return Err(format!(
                 "Plugin '{}' is currently linked at {}. Unlink it first before installing from catalog.",
-                entry.id,
+                plugin_id,
                 user_link.display()
             ));
         }
     }
+    Ok(())
+}
 
-    let now = SystemTime::now()
+fn finalize_staged_install(
+    managed_root: &Path,
+    stage_dir: &Path,
+    staged_bin: Option<PathBuf>,
+    plugin_id: &str,
+    now: u64,
+) -> Result<(), String> {
+    let final_dir = managed_root.join(plugin_id);
+    let backup_dir = managed_root.join(format!(".backup-{}-{}", plugin_id, now));
+    if final_dir.exists() {
+        fs::rename(&final_dir, &backup_dir).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = fs::rename(stage_dir, &final_dir) {
+        if backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, &final_dir);
+        }
+        return Err(format!("Failed to finalize plugin install: {}", e));
+    }
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    if let Some(src_bin) = staged_bin {
+        if src_bin.is_file() && !src_bin.starts_with(&final_dir) && !src_bin.starts_with(stage_dir) {
+            let bin_dir = bin_root_for(managed_root);
+            fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+            let dest_bin = bin_dir.join(plugin_id);
+            let _ = fs::remove_file(&dest_bin);
+            if fs::rename(&src_bin, &dest_bin).is_err() {
+                fs::copy(&src_bin, &dest_bin).map_err(|e| e.to_string())?;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dest_bin, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_from_git_spec(
+    managed_root: &Path,
+    user_root: &Path,
+    spec: &GitRepoSpec,
+    source_name: &str,
+    expected_id: Option<&str>,
+    catalog_ver: Option<&str>,
+    force_build: bool,
+) -> Result<InstallMeta, String> {
+    fs::create_dir_all(managed_root).map_err(|e| e.to_string())?;
+    let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let tmp_root = std::env::temp_dir().join(format!("kite-install-{}-{}", entry.id, now));
+        .unwrap_or_default();
+    let now = elapsed.as_secs();
+    let tmp_root = managed_root
+        .join(".staging")
+        .join(format!("git-{}-{}", std::process::id(), elapsed.as_nanos()));
     let _ = fs::remove_dir_all(&tmp_root);
     fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_root, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
 
     let res = (|| -> Result<InstallMeta, String> {
-        let extract_dir = tmp_root.join("extract");
-        fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+        let git_dir = tmp_root.join("repo");
+        let head_commit = clone_git_repo(&spec.repo_url, spec.subpath.as_deref(), &git_dir)?;
 
-        // Prefer local checkout path if archive_url or source_url is local and holds plugin.json
-        let local_pkg = normalize_local_url(&entry.archive_url)
-            .filter(|p| p.exists())
-            .and_then(|base| {
+        let pkg_src = match &spec.subpath {
+            Some(sub) => {
+                let cand = git_dir.join(sub);
+                if cand.join("plugin.json").is_file() {
+                    cand
+                } else {
+                    return Err(format!(
+                        "Subpath '{}' inside '{}' does not contain plugin.json",
+                        sub, spec.repo_url
+                    ));
+                }
+            }
+            None => {
+                if git_dir.join("plugin.json").is_file() {
+                    git_dir
+                } else if let Some(eid) = expected_id {
+                    locate_extracted_package(&git_dir, eid, None)
+                        .ok_or_else(|| format!("Repository '{}' missing plugin.json", spec.repo_url))?
+                } else {
+                    return Err(format!("Repository '{}' missing plugin.json at root", spec.repo_url));
+                }
+            }
+        };
+
+        let manifest_raw = fs::read_to_string(pkg_src.join("plugin.json"))
+            .map_err(|e| format!("Missing plugin.json: {}", e))?;
+        let manifest_val: serde_json::Value =
+            serde_json::from_str(&manifest_raw).map_err(|e| e.to_string())?;
+        let plugin_id = manifest_val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        validate_plugin_id(&plugin_id)?;
+        if let Some(eid) = expected_id {
+            if plugin_id != eid {
+                return Err(format!(
+                    "Manifest ID '{}' mismatch (expected '{}')",
+                    plugin_id, eid
+                ));
+            }
+        }
+        check_user_symlink_guard(user_root, &plugin_id)?;
+
+        let stage_dir = tmp_root.join("stage");
+        let _ = fs::remove_dir_all(&stage_dir);
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out"])?;
+
+        let stage_bin_dir = tmp_root.join("bin");
+        let built_bin = compile_plugin_in_staging(
+            &stage_dir,
+            Some(&stage_bin_dir),
+            &plugin_id,
+            &manifest_val,
+            force_build,
+        )?;
+
+        let manifest_ver = manifest_val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut resolved_ver = manifest_ver.unwrap_or("0.1.0").to_string();
+        if manifest_ver.is_none() {
+            if let Some(cv) = catalog_ver.filter(|s| !s.is_empty()) {
+                resolved_ver = cv.to_string();
+            }
+        }
+
+        let clean_archive = if spec.repo_url.starts_with("git+") {
+            spec.repo_url.clone()
+        } else {
+            format!("git+{}", spec.repo_url)
+        };
+        let meta = InstallMeta {
+            id: plugin_id.clone(),
+            source_name: source_name.to_string(),
+            version: resolved_ver,
+            sha256: None,
+            archive_url: clean_archive,
+            subpath: spec.subpath.clone(),
+            git_commit: head_commit,
+            installed_at: now,
+        };
+        let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
+        fs::write(stage_dir.join(".install_meta.json"), meta_json).map_err(|e| e.to_string())?;
+
+        finalize_staged_install(managed_root, &stage_dir, built_bin, &plugin_id, now)?;
+        Ok(meta)
+    })();
+
+    let _ = fs::remove_dir_all(&tmp_root);
+    res
+}
+
+fn resolve_local_install_dir(target: &str) -> Result<Option<ResolvedCatalogEntry>, String> {
+    let local_path = Path::new(target);
+    if local_path.is_dir() && local_path.join("plugin.json").is_file() {
+        let abs = local_path
+            .canonicalize()
+            .map_err(|e| format!("Invalid plugin directory '{}': {}", target, e))?;
+        let raw = fs::read_to_string(abs.join("plugin.json")).map_err(|e| e.to_string())?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid plugin.json in {}: {}", abs.display(), e))?;
+        let abs_str = abs.to_string_lossy().to_string();
+        let entry = entry_from_manifest(
+            None,
+            &val,
+            abs_str.clone(),
+            abs_str.clone(),
+            None,
+            None,
+            None,
+        )?;
+        return Ok(Some(ResolvedCatalogEntry {
+            source_name: "local".to_string(),
+            source_url: abs_str,
+            entry,
+        }));
+    }
+    Ok(None)
+}
+
+pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
+    install_plugin_with_options(target, false)
+}
+
+pub fn install_plugin_with_options(target: &str, force_build: bool) -> Result<InstallMeta, String> {
+    install_plugin_in(&managed_plugin_root(), &user_plugin_root(), target, force_build)
+}
+
+pub(crate) fn install_plugin_in(
+    managed_root: &Path,
+    user_root: &Path,
+    target: &str,
+    force_build: bool,
+) -> Result<InstallMeta, String> {
+    if let Some(resolved) = resolve_local_install_dir(target)? {
+        return install_resolved_entry_in(managed_root, user_root, &resolved, force_build);
+    }
+    if let Some(spec) = parse_direct_git_spec(target, true) {
+        return install_from_git_spec(
+            managed_root,
+            user_root,
+            &spec,
+            "git",
+            None,
+            None,
+            force_build,
+        );
+    }
+    let resolved = find_catalog_entry(target)?;
+    install_resolved_entry_in(managed_root, user_root, &resolved, force_build)
+}
+
+fn install_resolved_entry_in(
+    managed_root: &Path,
+    user_root: &Path,
+    resolved: &ResolvedCatalogEntry,
+    force_build: bool,
+) -> Result<InstallMeta, String> {
+    let entry = &resolved.entry;
+    check_user_symlink_guard(user_root, &entry.id)?;
+
+    // Prefer local checkout path if archive_url or source_url is local and holds plugin.json
+    let local_pkg = normalize_local_url(&entry.archive_url)
+        .filter(|p| p.exists())
+        .and_then(|base| {
+            let rel = entry.subpath.as_deref().unwrap_or(&entry.id);
+            let cand = if base.join("plugin.json").is_file() {
+                base
+            } else {
+                base.join(rel)
+            };
+            cand.join("plugin.json").is_file().then_some(cand)
+        })
+        .or_else(|| {
+            normalize_local_url(&resolved.source_url).and_then(|src_p| {
+                let base = if src_p.is_file() {
+                    src_p.parent().unwrap_or(Path::new(".")).to_path_buf()
+                } else {
+                    src_p
+                };
                 let rel = entry.subpath.as_deref().unwrap_or(&entry.id);
                 let cand = if base.join("plugin.json").is_file() {
                     base
@@ -888,22 +2090,44 @@ pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
                 };
                 cand.join("plugin.json").is_file().then_some(cand)
             })
-            .or_else(|| {
-                normalize_local_url(&resolved.source_url).and_then(|src_p| {
-                    let base = if src_p.is_file() {
-                        src_p.parent().unwrap_or(Path::new(".")).to_path_buf()
-                    } else {
-                        src_p
-                    };
-                    let rel = entry.subpath.as_deref().unwrap_or(&entry.id);
-                    let cand = if base.join("plugin.json").is_file() {
-                        base
-                    } else {
-                        base.join(rel)
-                    };
-                    cand.join("plugin.json").is_file().then_some(cand)
-                })
-            });
+        });
+
+    if local_pkg.is_none() && entry.archive_url.starts_with("git+") {
+        if let Some(mut spec) = parse_direct_git_spec(&entry.archive_url, false) {
+            if spec.subpath.is_none() {
+                spec.subpath = entry.subpath.clone();
+            }
+            return install_from_git_spec(
+                managed_root,
+                user_root,
+                &spec,
+                &resolved.source_name,
+                Some(&entry.id),
+                (!entry.version.is_empty()).then_some(entry.version.as_str()),
+                force_build,
+            );
+        }
+    }
+
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = elapsed.as_secs();
+    let tmp_root = managed_root
+        .join(".staging")
+        .join(format!("{}-{}-{}", entry.id, std::process::id(), elapsed.as_nanos()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_root, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+
+    let res = (|| -> Result<InstallMeta, String> {
+        let extract_dir = tmp_root.join("extract");
+        fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
 
         let pkg_src = if let Some(dir) = local_pkg {
             dir
@@ -914,18 +2138,30 @@ pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
             fs::write(&archive_path, &archive_bytes).map_err(|e| e.to_string())?;
 
             if let Some(expected) = &entry.sha256 {
-                if !expected.trim().is_empty() {
-                    let actual = sha256_file(&archive_path)?;
-                    if actual != expected.trim().to_lowercase() {
-                        return Err(format!(
-                            "SHA-256 mismatch for {}: expected {}, got {}",
-                            entry.id, expected, actual
-                        ));
-                    }
+                let expected_norm = expected.trim().to_lowercase();
+                if expected_norm.is_empty() {
+                    return Err(format!("Empty sha256 digest specified for {}", entry.id));
+                }
+                let actual = sha256_file(&archive_path)?;
+                if actual != expected_norm {
+                    return Err(format!(
+                        "SHA-256 mismatch for {}: expected {}, got {}",
+                        entry.id, expected, actual
+                    ));
                 }
             }
 
             if is_tar_gz {
+                let mode_out = Command::new("tar")
+                    .args(["-tvzf"])
+                    .arg(&archive_path)
+                    .output()
+                    .map_err(|e| format!("Failed to inspect tar archive modes: {}", e))?;
+                if !mode_out.status.success() {
+                    return Err("Failed to inspect .tar.gz archive".to_string());
+                }
+                check_archive_modes_safe(&String::from_utf8_lossy(&mode_out.stdout), false)?;
+
                 let list_out = Command::new("tar")
                     .args(["-tzf"])
                     .arg(&archive_path)
@@ -950,6 +2186,16 @@ pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
                     return Err("Failed to extract .tar.gz archive".to_string());
                 }
             } else {
+                let mode_out = Command::new("unzip")
+                    .args(["-Z"])
+                    .arg(&archive_path)
+                    .output()
+                    .map_err(|e| format!("Failed to inspect zip archive modes: {}", e))?;
+                if !mode_out.status.success() {
+                    return Err("Failed to inspect .zip archive".to_string());
+                }
+                check_archive_modes_safe(&String::from_utf8_lossy(&mode_out.stdout), true)?;
+
                 let list_out = Command::new("unzip")
                     .args(["-Z1"])
                     .arg(&archive_path)
@@ -988,43 +2234,48 @@ pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
             return Err(format!("Manifest ID mismatch in package for '{}'", entry.id));
         }
 
-        let managed_root = managed_plugin_root();
-        fs::create_dir_all(&managed_root).map_err(|e| e.to_string())?;
+        fs::create_dir_all(managed_root).map_err(|e| e.to_string())?;
 
-        let stage_dir = managed_root.join(format!(".staging-{}-{}", entry.id, now));
+        let stage_dir = tmp_root.join("stage");
         let _ = fs::remove_dir_all(&stage_dir);
-        copy_dir_recursive(&pkg_src, &stage_dir)?;
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out"])?;
+
+        let stage_bin_dir = tmp_root.join("bin");
+        let built_bin = compile_plugin_in_staging(
+            &stage_dir,
+            Some(&stage_bin_dir),
+            &entry.id,
+            &manifest_val,
+            force_build,
+        )?;
+
+        let manifest_ver = manifest_val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let resolved_version = match (manifest_ver, entry.version.trim()) {
+            (Some(mv), "") => mv,
+            (Some(mv), ev) => newer_version_string(&mv, ev),
+            (None, "") => "0.1.0".to_string(),
+            (None, ev) => ev.to_string(),
+        };
 
         let meta = InstallMeta {
             id: entry.id.clone(),
             source_name: resolved.source_name.clone(),
-            version: if entry.version.is_empty() {
-                "0.1.0".to_string()
-            } else {
-                entry.version.clone()
-            },
+            version: resolved_version,
             sha256: entry.sha256.clone(),
             archive_url: entry.archive_url.clone(),
             subpath: entry.subpath.clone(),
+            git_commit: None,
             installed_at: now,
         };
         let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
         fs::write(stage_dir.join(".install_meta.json"), meta_json).map_err(|e| e.to_string())?;
 
-        let final_dir = managed_root.join(&entry.id);
-        let backup_dir = managed_root.join(format!(".backup-{}-{}", entry.id, now));
-        if final_dir.exists() {
-            fs::rename(&final_dir, &backup_dir).map_err(|e| e.to_string())?;
-        }
-        if let Err(e) = fs::rename(&stage_dir, &final_dir) {
-            if backup_dir.exists() {
-                let _ = fs::rename(&backup_dir, &final_dir);
-            }
-            return Err(format!("Failed to finalize plugin install: {}", e));
-        }
-        if backup_dir.exists() {
-            let _ = fs::remove_dir_all(&backup_dir);
-        }
+        finalize_staged_install(managed_root, &stage_dir, built_bin, &entry.id, now)?;
         Ok(meta)
     })();
 
@@ -1033,8 +2284,71 @@ pub fn install_plugin(target: &str) -> Result<InstallMeta, String> {
 }
 
 pub fn update_plugins(target: Option<&str>) -> Result<Vec<InstallMeta>, String> {
+    update_plugins_with_options(target, false)
+}
+
+fn list_installed_in_dir(managed_root: &Path) -> Vec<InstalledPlugin> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(managed_root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if !path.join("plugin.json").is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(path.join("plugin.json")) else { continue };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+        let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let meta = fs::read_to_string(path.join(".install_meta.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<InstallMeta>(&s).ok());
+        let mv = val.get("version").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let cv = meta.as_ref().map(|m| m.version.trim().to_string()).unwrap_or_default();
+        let version = match (mv.is_empty(), cv.is_empty()) {
+            (false, false) => newer_version_string(&mv, &cv),
+            (false, true) => mv,
+            (true, false) => cv,
+            (true, true) => "local".to_string(),
+        };
+        out.push(InstalledPlugin {
+            id: id.clone(),
+            name: val.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string(),
+            version,
+            enabled: true,
+            is_symlink: false,
+            path,
+            meta,
+        });
+    }
+    out
+}
+
+pub fn update_plugins_with_options(
+    target: Option<&str>,
+    force_build: bool,
+) -> Result<Vec<InstallMeta>, String> {
     refresh_sources(None)?;
-    let installed = list_installed_plugins();
+    update_plugins_in(&managed_plugin_root(), &user_plugin_root(), target, force_build)
+}
+
+pub(crate) fn update_plugins_in(
+    managed_root: &Path,
+    user_root: &Path,
+    target: Option<&str>,
+    force_build: bool,
+) -> Result<Vec<InstallMeta>, String> {
+    let installed = if managed_root == managed_plugin_root() {
+        list_installed_plugins()
+    } else {
+        list_installed_in_dir(managed_root)
+    };
     let mut updated = Vec::new();
     let mut found_target = false;
 
@@ -1048,16 +2362,67 @@ pub fn update_plugins(target: Option<&str>) -> Result<Vec<InstallMeta>, String> 
         let Some(meta) = item.meta else {
             if target.is_some() {
                 return Err(format!(
-                    "Plugin '{}' is locally linked/manual, not catalog-managed",
+                    "Plugin '{}' is locally linked/manual, not managed by install_meta",
                     item.id
                 ));
             }
             continue;
         };
+        if meta.source_name == "local" {
+            let local_src = PathBuf::from(&meta.archive_url);
+            if local_src.join("plugin.json").is_file() {
+                let candidate_ver = read_manifest_version(&local_src).unwrap_or_default();
+                if is_version_newer(&candidate_ver, &item.version)
+                    || (target.is_some() && (force_build || candidate_ver != item.version))
+                {
+                    let new_meta = install_plugin_in(
+                        managed_root,
+                        user_root,
+                        &local_src.to_string_lossy(),
+                        force_build || candidate_ver != item.version,
+                    )?;
+                    updated.push(new_meta);
+                }
+            } else if target.is_some() {
+                return Err(format!(
+                    "Local source '{}' for '{}' no longer exists",
+                    local_src.display(),
+                    item.id
+                ));
+            }
+            continue;
+        }
+        if meta.source_name == "git" || meta.archive_url.starts_with("git+") {
+            if let Some(mut spec) = parse_direct_git_spec(&meta.archive_url, false) {
+                if spec.subpath.is_none() {
+                    spec.subpath = meta.subpath.clone();
+                }
+                let upstream = hydrate_git_spec(Some(&meta.id), &spec)?;
+                let needs_update = is_version_newer(&upstream.version, &item.version)
+                    || (target.is_some() && (force_build || upstream.version != item.version));
+                if needs_update {
+                    let new_meta = install_from_git_spec(
+                        managed_root,
+                        user_root,
+                        &spec,
+                        &meta.source_name,
+                        Some(&meta.id),
+                        Some(&upstream.version),
+                        force_build || upstream.version != item.version,
+                    )?;
+                    updated.push(new_meta);
+                }
+                continue;
+            }
+        }
         let lookup = format!("{}/{}", meta.source_name, meta.id);
         let resolved = find_catalog_entry(&lookup).or_else(|_| find_catalog_entry(&meta.id))?;
-        if resolved.entry.version != meta.version || target.is_some() {
-            let new_meta = install_plugin(&lookup).or_else(|_| install_plugin(&meta.id))?;
+        let available_ver = effective_catalog_entry_version(&resolved.entry);
+        let needs_update = is_version_newer(&available_ver, &item.version)
+            || is_version_newer(&available_ver, &meta.version)
+            || target.is_some();
+        if needs_update {
+            let new_meta = install_resolved_entry_in(managed_root, user_root, &resolved, force_build)?;
             updated.push(new_meta);
         }
     }
@@ -1072,6 +2437,10 @@ pub fn update_plugins(target: Option<&str>) -> Result<Vec<InstallMeta>, String> 
 
 pub fn uninstall_plugin(id: &str) -> Result<String, String> {
     validate_plugin_id(id)?;
+    let bin_path = managed_bin_root().join(id);
+    if bin_path.is_file() {
+        let _ = fs::remove_file(&bin_path);
+    }
     let managed = managed_plugin_root().join(id);
     if managed.exists() {
         let meta = fs::symlink_metadata(&managed).map_err(|e| e.to_string())?;
@@ -1287,7 +2656,12 @@ fn push_unique_valid(dest: &mut Vec<String>, items: impl IntoIterator<Item = Str
 }
 
 pub fn check_plugin_dependencies(target: &str) -> Result<DependencyReport, String> {
-    let plugin_id = target.split('/').next_back().unwrap_or(target).to_string();
+    let plugin_id = target
+        .trim_end_matches('/')
+        .split('/')
+        .next_back()
+        .unwrap_or(target)
+        .to_string();
     validate_plugin_id(&plugin_id)?;
 
     let installed_dir = find_installed_plugin_dir(&plugin_id);
@@ -1580,6 +2954,12 @@ mod tests {
         assert!(check_archive_paths_safe(&["calculator/plugin.json".into()]).is_ok());
         assert!(check_archive_paths_safe(&["../etc/passwd".into()]).is_err());
         assert!(check_archive_paths_safe(&["/etc/passwd".into()]).is_err());
+
+        assert!(check_archive_modes_safe("-rw-r--r-- root/root 12 2026-01-01 00:00 a.txt", false).is_ok());
+        assert!(check_archive_modes_safe("lrwxrwxrwx root/root 0 2026-01-01 00:00 bad -> /etc/passwd", false).is_err());
+        assert!(check_archive_modes_safe("hrw-r--r-- root/root 0 2026-01-01 00:00 bad link to /etc/passwd", false).is_err());
+        assert!(check_archive_modes_safe("Archive: t.zip\n?rw-------  2.0 unx 2 b- stor 26-Nov-27 21:49 a/b.txt\n1 file", true).is_ok());
+        assert!(check_archive_modes_safe("Archive: t.zip\nlrwxrwxrwx  2.0 unx 9 tx stor 26-Nov-27 21:49 bad\n", true).is_err());
     }
 
     #[test]
@@ -1594,8 +2974,9 @@ mod tests {
             enabled: true,
         };
         let bytes = fetch_bytes(&src.url).unwrap();
-        let doc: CatalogDoc = serde_json::from_slice(&bytes).unwrap();
-        assert!(doc.plugins.iter().any(|p| p.id == "calculator"));
+        let doc = parse_catalog_doc(&bytes, &src.url).unwrap();
+        let calc = doc.plugins.iter().find(|p| p.id == "calculator").unwrap();
+        assert!(!calc.description.is_empty());
         assert!(doc.plugins.iter().any(|p| p.id == "gopass"));
         assert!(doc.plugins.iter().any(|p| p.id == "hyprland-wallpapers"));
 
@@ -1624,5 +3005,184 @@ mod tests {
         let parsed = parse_requirements_txt(&tmp);
         let _ = fs::remove_file(&tmp);
         assert_eq!(parsed, vec!["requests>=2.31".to_string(), "pillow".to_string()]);
+    }
+
+    #[test]
+    fn test_version_comparison_and_go_staging_compile() {
+        assert!(is_version_newer("0.2.0", "0.1.9"));
+        assert!(is_version_newer("v1.10.0", "1.2.0"));
+        assert!(!is_version_newer("0.2.0", "0.2.0"));
+        assert!(!is_version_newer("0.1.0", "0.2.0"));
+
+        if !command_exists_in_path("go") {
+            return;
+        }
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/go-ports");
+        if !example_dir.join("plugin.json").is_file() {
+            return;
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("kite-compile-test-{}-{}", std::process::id(), nanos));
+        let stage = tmp.join("pkg");
+        let sdk_tmp = tmp.join("sdk");
+        copy_dir_recursive_excluding(&example_dir, &stage, &["target", ".zig-cache", "zig-out"]).unwrap();
+        crate::sdk::install_sdk_in(&sdk_tmp, "go", None, Some("0.2.0"), false).unwrap();
+
+        let prev_sdk = std::env::var_os("KITE_SDK_DIR");
+        std::env::set_var("KITE_SDK_DIR", &sdk_tmp);
+
+        let stage_bin = tmp.join("bin");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(stage.join("plugin.json")).unwrap()).unwrap();
+        let built = compile_plugin_in_staging(&stage, Some(&stage_bin), "go-ports", &manifest, true);
+
+        match prev_sdk {
+            Some(v) => std::env::set_var("KITE_SDK_DIR", v),
+            None => std::env::remove_var("KITE_SDK_DIR"),
+        }
+
+        let built_path = built.unwrap().expect("Expected compiled Go binary path");
+        assert!(is_executable_file(&built_path));
+        assert_eq!(built_path, stage_bin.join("go-ports"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_pointer_registry_and_tagless_manifest_upgrade() {
+        if !command_exists_in_path("git") || !command_exists_in_path("go") {
+            return;
+        }
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/go-ports");
+        if !example_dir.join("plugin.json").is_file() {
+            return;
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("kite-git-test-{}-{}", std::process::id(), nanos));
+        let repo_dir = tmp.join("monorepo");
+        let repo_sub = repo_dir.join("plugins/go-ports");
+        let other_sub = repo_dir.join("plugins/unrelated");
+        let managed_root = tmp.join("managed");
+        let bin_root = tmp.join("bin");
+        let user_root = tmp.join("user");
+        let sdk_tmp = tmp.join("sdk");
+        fs::create_dir_all(&managed_root).unwrap();
+        fs::create_dir_all(&user_root).unwrap();
+        fs::create_dir_all(&other_sub).unwrap();
+        fs::write(other_sub.join("README.md"), "unrelated").unwrap();
+        copy_dir_recursive_excluding(&example_dir, &repo_sub, &["target", ".zig-cache", "zig-out"]).unwrap();
+        crate::sdk::install_sdk_in(&sdk_tmp, "go", None, Some("0.2.0"), false).unwrap();
+
+        let git = |args: &[&str]| {
+            let st = Command::new("git")
+                .current_dir(&repo_dir)
+                .env("GIT_AUTHOR_NAME", "KITE Test")
+                .env("GIT_AUTHOR_EMAIL", "test@kite.local")
+                .env("GIT_COMMITTER_NAME", "KITE Test")
+                .env("GIT_COMMITTER_EMAIL", "test@kite.local")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "initial 0.2.0"]);
+
+        // Test sparse checkout isolates only the requested plugin subpath
+        let ssh_spec = parse_direct_git_spec("git@github.com:owner/repo#plugins/go-ports", true).unwrap();
+        assert_eq!(ssh_spec.repo_url, "git@github.com:owner/repo");
+        assert_eq!(ssh_spec.subpath.as_deref(), Some("plugins/go-ports"));
+        let sparse_dest = tmp.join("sparse-check");
+        clone_git_repo(
+            &format!("file://{}", repo_dir.display()),
+            Some("plugins/go-ports"),
+            &sparse_dest,
+        )
+        .unwrap();
+        assert!(sparse_dest.join("plugins/go-ports/plugin.json").is_file());
+        assert!(!sparse_dest.join("plugins/unrelated/README.md").exists());
+
+        // Test pointer-only registry hydration against the multi-plugin git repo subpath
+        let ptr_json = serde_json::json!({
+            "schema": 2,
+            "name": "test-ptr",
+            "plugins": {
+                "go-ports": format!("git+file://{}#plugins/go-ports", repo_dir.display())
+            }
+        });
+        let doc = parse_catalog_doc(ptr_json.to_string().as_bytes(), "https://example.invalid/catalogue.json").unwrap();
+        assert_eq!(doc.plugins.len(), 1);
+        assert_eq!(doc.plugins[0].id, "go-ports");
+        assert_eq!(doc.plugins[0].version, "0.2.0");
+
+        let prev_sdk = std::env::var_os("KITE_SDK_DIR");
+        std::env::set_var("KITE_SDK_DIR", &sdk_tmp);
+
+        let git_target = format!("git+file://{}#plugins/go-ports", repo_dir.display());
+        let meta1 = install_plugin_in(&managed_root, &user_root, &git_target, false).unwrap();
+        assert_eq!(meta1.version, "0.2.0");
+        assert!(is_executable_file(&bin_root.join("go-ports")));
+
+        // Bump version in plugin.json ONLY (no git tag) and verify update compares local vs upstream plugin.json
+        let mut pj: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(repo_sub.join("plugin.json")).unwrap()).unwrap();
+        pj["version"] = serde_json::Value::String("0.3.0".to_string());
+        fs::write(
+            repo_sub.join("plugin.json"),
+            serde_json::to_string_pretty(&pj).unwrap(),
+        )
+        .unwrap();
+        git(&["add", "plugins/go-ports/plugin.json"]);
+        git(&["commit", "-q", "-m", "bump version to 0.3.0 without git tag"]);
+
+        let updated = update_plugins_in(&managed_root, &user_root, None, false).unwrap();
+
+        match prev_sdk {
+            Some(v) => std::env::set_var("KITE_SDK_DIR", v),
+            None => std::env::remove_var("KITE_SDK_DIR"),
+        }
+
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].version, "0.3.0");
+        assert!(is_executable_file(&bin_root.join("go-ports")));
+
+        // Verify hidden .staging-*/.backup-* dirs are ignored and failed compiles leave zero leftovers
+        let hidden_stage = managed_root.join(".staging-stale-plugin");
+        fs::create_dir_all(&hidden_stage).unwrap();
+        fs::write(
+            hidden_stage.join("plugin.json"),
+            r#"{"id":"stale-plug","name":"Stale","api_version":2}"#,
+        )
+        .unwrap();
+        assert!(list_installed_in_dir(&managed_root)
+            .iter()
+            .all(|p| p.id != "stale-plug"));
+        let _ = fs::remove_dir_all(&hidden_stage);
+
+        let broken_src = tmp.join("broken-go");
+        fs::create_dir_all(&broken_src).unwrap();
+        fs::write(
+            broken_src.join("plugin.json"),
+            r#"{"id":"broken-go","name":"Broken","version":"0.1.0","sdk":"go","api_version":2,"entrypoint":["./broken-go"]}"#,
+        )
+        .unwrap();
+        fs::write(broken_src.join("go.mod"), "module broken-go\ngo 1.21\n").unwrap();
+        fs::write(broken_src.join("main.go"), "package main\nfunc main() { BAD_SYNTAX }\n").unwrap();
+        assert!(install_plugin_in(&managed_root, &user_root, broken_src.to_str().unwrap(), false).is_err());
+        let stray_stage = fs::read_dir(&managed_root)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
+        assert!(!stray_stage, "Failed install must not leave .staging-* directories");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

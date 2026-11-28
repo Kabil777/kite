@@ -10,11 +10,22 @@ ResultDelegate::ResultDelegate(const KiteTheme &theme, ThumbnailCache *thumbs, Q
 {
 }
 
-void ResultDelegate::setViewMode(ViewMode mode, int gridColumns, int viewportWidth)
+void ResultDelegate::setSurface(const KiteSurfaceConfig &surface, int gridColumns, int viewportWidth, int viewportHeight)
 {
-    m_mode = mode;
-    m_gridColumns = std::max(1, gridColumns);
+    m_surface = surface;
+    m_gridColumns = std::max(1, surface.columns > 0 ? surface.columns : gridColumns);
     m_viewportWidth = std::max(200, viewportWidth);
+    m_viewportHeight = std::max(120, viewportHeight);
+}
+
+QSize ResultDelegate::stripCardSize() const
+{
+    const int maxCardW = std::max(180, m_viewportWidth - 24);
+    const int maxCardH = std::max(140, m_viewportHeight - 16);
+    const int cardH = m_surface.cardHeight > 0 ? std::min(m_surface.cardHeight, maxCardH) : maxCardH;
+    const int defaultW = std::clamp(int(cardH * 1.32), 260, std::max(260, m_viewportWidth - 96));
+    const int cardW = m_surface.cardWidth > 0 ? std::min(m_surface.cardWidth, maxCardW) : std::min(defaultW, maxCardW);
+    return {cardW, cardH};
 }
 
 QSize ResultDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
@@ -22,20 +33,28 @@ QSize ResultDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelI
     Q_UNUSED(option);
     const auto item = index.data(ResultModel::ItemRole).value<KiteResultItem>();
 
-    if (m_mode == ViewMode::EmojiGrid) {
+    if (m_surface.viewMode == ViewMode::EmojiGrid) {
         const int cell = std::max(56, (m_viewportWidth - 16) / m_gridColumns);
         return {cell, cell};
     }
-    if (m_mode == ViewMode::GalleryGrid) {
-        const int cols = std::clamp(m_viewportWidth / 210, 2, 5);
-        const int cardW = std::max(140, (m_viewportWidth - 16) / cols);
-        const int cardH = int(cardW * 0.70);
+    if (m_surface.viewMode == ViewMode::GalleryStrip) {
+        return stripCardSize();
+    }
+    if (m_surface.viewMode == ViewMode::GalleryGrid) {
+        if (m_surface.cardWidth > 0 && m_surface.cardHeight > 0) {
+            return {m_surface.cardWidth, m_surface.cardHeight};
+        }
+        const int cols = m_surface.columns > 0
+            ? std::clamp(m_surface.columns, 1, 12)
+            : std::clamp(m_viewportWidth / 210, 2, 5);
+        const int cardW = m_surface.cardWidth > 0 ? m_surface.cardWidth : std::max(140, (m_viewportWidth - 16) / cols);
+        const int cardH = m_surface.cardHeight > 0 ? m_surface.cardHeight : int(cardW * 0.70);
         return {cardW, cardH};
     }
     if (item.isHeader) {
         return {0, 32};
     }
-    if (item.actionType == QLatin1String("copy") && !item.expression.isEmpty()) {
+    if ((item.actionType == QLatin1String("copy") || item.id == QLatin1String("math")) && !item.expression.isEmpty()) {
         return {0, 122};
     }
     if (item.actionType == QLatin1String("clip")) {
@@ -53,12 +72,12 @@ void ResultDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
 
-    if (m_mode == ViewMode::EmojiGrid) {
+    if (m_surface.viewMode == ViewMode::EmojiGrid) {
         paintEmojiTile(painter, option.rect, item, selected, hovered);
         painter->restore();
         return;
     }
-    if (m_mode == ViewMode::GalleryGrid) {
+    if (m_surface.viewMode == ViewMode::GalleryGrid || m_surface.viewMode == ViewMode::GalleryStrip) {
         paintGalleryCard(painter, option.rect, item, selected, hovered);
         painter->restore();
         return;
@@ -73,7 +92,7 @@ void ResultDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
         return;
     }
 
-    if (item.actionType == QLatin1String("copy") && !item.expression.isEmpty()) {
+    if ((item.actionType == QLatin1String("copy") || item.id == QLatin1String("math")) && !item.expression.isEmpty()) {
         paintMathCard(painter, option.rect, item, selected, hovered);
         painter->restore();
         return;
@@ -165,31 +184,72 @@ void ResultDelegate::paintEmojiTile(QPainter *p, const QRect &rect, const KiteRe
 
 void ResultDelegate::paintGalleryCard(QPainter *p, const QRect &rect, const KiteResultItem &item, bool selected, bool hovered) const
 {
-    const QRect card = rect.adjusted(4, 4, -4, -4);
-    const QColor bg = selected ? m_theme.selected : (hovered ? KiteTheme::withAlpha(m_theme.selected, 0.55) : KiteTheme::withAlpha(m_theme.text, 0.04));
-    const QColor border = selected ? m_theme.accent : KiteTheme::withAlpha(m_theme.text, 0.10);
-    drawRoundedCardBg(p, card, 8, bg, border);
+    const bool fillSel = (m_surface.selectionStyle == QLatin1String("fill"));
+    const bool zoomSel = (m_surface.selectionStyle == QLatin1String("zoom"));
 
-    const QRect imgRect = card.adjusted(5, 5, -5, -28);
-    QPainterPath clip;
-    clip.addRoundedRect(QRectF(imgRect), 6, 6);
+    QRect card = rect.adjusted(4, 4, -4, -4);
+    if (zoomSel) {
+        card = selected
+            ? rect.adjusted(2, 2, -2, -2)
+            : (hovered ? rect.adjusted(12, 16, -12, -16) : rect.adjusted(20, 26, -20, -26));
+    }
+
+    const QColor bg = zoomSel
+        ? (selected ? KiteTheme::withAlpha(m_theme.text, 0.06) : (hovered ? KiteTheme::withAlpha(m_theme.text, 0.04) : KiteTheme::withAlpha(m_theme.text, 0.02)))
+        : ((selected && fillSel)
+            ? m_theme.accent
+            : (selected ? m_theme.selected : (hovered ? KiteTheme::withAlpha(m_theme.selected, 0.55) : KiteTheme::withAlpha(m_theme.text, 0.04))));
+    const QColor border = zoomSel
+        ? (selected ? KiteTheme::withAlpha(m_theme.text, 0.28) : KiteTheme::withAlpha(m_theme.text, 0.08))
+        : ((selected && fillSel)
+            ? m_theme.accent
+            : (selected ? m_theme.accent : KiteTheme::withAlpha(m_theme.text, 0.10)));
+
     p->save();
+    if (zoomSel && !selected) {
+        p->setOpacity(hovered ? 0.88 : 0.70);
+    }
+    drawRoundedCardBg(p, card, fillSel ? 4 : 8, bg, border);
+
+    const QRect imgRect = fillSel
+        ? card.adjusted(12, 12, -12, -40)
+        : card.adjusted(6, 6, -6, -30);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(imgRect), fillSel ? 3 : 6, fillSel ? 3 : 6);
+    p->save();
+    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
     p->setClipPath(clip);
+    const int reqW = zoomSel ? rect.width() : imgRect.width();
+    const int reqH = zoomSel ? rect.height() : imgRect.height();
     QPixmap px = (m_thumbs && item.keywords.startsWith(QLatin1Char('/')))
-        ? m_thumbs->getOrRequest(item.keywords, imgRect.width(), imgRect.height())
+        ? m_thumbs->getOrRequest(item.keywords, reqW, reqH)
         : QPixmap();
     if (!px.isNull()) {
-        p->drawPixmap(imgRect, px);
+        const double targetRatio = double(std::max(1, imgRect.width())) / double(std::max(1, imgRect.height()));
+        const double srcRatio = double(std::max(1, px.width())) / double(std::max(1, px.height()));
+        QRect srcRect = px.rect();
+        if (srcRatio > targetRatio) {
+            const int cw = std::max(1, int(px.height() * targetRatio));
+            srcRect = QRect((px.width() - cw) / 2, 0, cw, px.height());
+        } else if (srcRatio < targetRatio) {
+            const int ch = std::max(1, int(px.width() / targetRatio));
+            srcRect = QRect(0, (px.height() - ch) / 2, px.width(), ch);
+        }
+        p->drawPixmap(imgRect, px, srcRect);
     } else {
         p->fillRect(imgRect, KiteTheme::withAlpha(m_theme.text, 0.06));
     }
     p->restore();
 
-    const QFont tf = KiteTheme::pixelFont(m_theme.resFontFamily, 12, QFont::Medium);
+    const QFont tf = KiteTheme::pixelFont(m_theme.resFontFamily, (zoomSel && selected) ? 13 : 12, (zoomSel && selected) ? QFont::DemiBold : QFont::Medium);
     p->setFont(tf);
-    p->setPen(m_theme.text);
-    const QRect titleRect(card.left() + 6, card.bottom() - 24, card.width() - 12, 20);
+    const QColor titleCol = (selected && fillSel)
+        ? (m_theme.accent.lightnessF() > 0.55 ? QColor(QStringLiteral("#111318")) : QColor(QStringLiteral("#ffffff")))
+        : ((zoomSel && !selected) ? m_theme.muted : m_theme.text);
+    p->setPen(titleCol);
+    const QRect titleRect(card.left() + 8, card.bottom() - (fillSel ? 34 : 26), card.width() - 16, 22);
     p->drawText(titleRect, Qt::AlignCenter, QFontMetrics(tf).elidedText(item.title, Qt::ElideRight, titleRect.width()));
+    p->restore();
 }
 
 void ResultDelegate::paintClipboardRow(QPainter *p, const QRect &rect, const KiteResultItem &item, bool selected, bool hovered) const
@@ -204,7 +264,9 @@ void ResultDelegate::paintClipboardRow(QPainter *p, const QRect &rect, const Kit
     const QRect iconRect(rowRect.left() + pad, rowRect.center().y() - 10, 20, 20);
     const QString clipGlyph = !item.glyph.isEmpty() ? item.glyph : QStringLiteral("\uf15c");
     p->setFont(KiteUiUtil::glyphFont(clipGlyph, 15));
-    if (item.subtitle == QLatin1String("Color")) {
+    const bool isColor = (item.subtitle == QLatin1String("Color")
+                          || item.subtitle.endsWith(QLatin1String(" · Color")));
+    if (isColor) {
         if (const auto col = KiteUiUtil::parseColorString(item.title)) {
             p->setPen(*col);
         } else {
@@ -215,11 +277,21 @@ void ResultDelegate::paintClipboardRow(QPainter *p, const QRect &rect, const Kit
     }
     p->drawText(iconRect, Qt::AlignCenter, clipGlyph);
 
+    int rightEdge = rowRect.right() - pad;
+    if (item.isFavorite) {
+        const QString pinGlyph = QStringLiteral("\uf08d");
+        p->setFont(KiteUiUtil::glyphFont(pinGlyph, 12));
+        p->setPen(selected ? m_theme.accent : m_theme.muted);
+        const QRect pinRect(rightEdge - 16, rowRect.top(), 16, rowRect.height());
+        p->drawText(pinRect, Qt::AlignCenter, pinGlyph);
+        rightEdge = pinRect.left() - 6;
+    }
+
     const QFont tf = KiteTheme::pixelFont(m_theme.resFontFamily, m_theme.resFontSize, QFont::Medium);
     p->setFont(tf);
     p->setPen(m_theme.text);
     const int textX = iconRect.right() + 10;
-    const QRect textRect(textX, rowRect.top(), rowRect.right() - pad - textX, rowRect.height());
+    const QRect textRect(textX, rowRect.top(), std::max(20, rightEdge - textX), rowRect.height());
     p->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, QFontMetrics(tf).elidedText(item.title, Qt::ElideRight, textRect.width()));
 }
 

@@ -20,8 +20,13 @@ BackgroundEffectManager::~BackgroundEffectManager()
 
 void BackgroundEffectManager::ext_background_effect_manager_v1_capabilities(uint32_t flags)
 {
+    const bool nextBlur = (flags & capability_blur) != 0;
+    const bool changed = !m_capsReceived || (m_supportsBlur != nextBlur);
     m_capsReceived = true;
-    m_supportsBlur = (flags & capability_blur) != 0;
+    m_supportsBlur = nextBlur;
+    if (changed) {
+        emit capabilitiesChanged();
+    }
 }
 
 QRegion roundedPanelRegion(const QRect &rect, int radius)
@@ -89,32 +94,50 @@ void WaylandBlurHelper::reset()
     m_lastRadius = -1;
 }
 
+void WaylandBlurHelper::applyPending()
+{
+    if (!m_hasPending || !m_pendingWindow) {
+        return;
+    }
+    syncBlur(m_pendingWindow.data(), m_pendingEnabled, m_pendingRect, m_pendingRadius);
+}
+
 void WaylandBlurHelper::syncBlur(QWindow *window, bool enabled, const QRect &rect, int radius)
 {
     if (!window) {
         return;
     }
+    m_pendingWindow = window;
+    m_hasPending = true;
+    m_pendingEnabled = enabled;
+    m_pendingRect = rect;
+    m_pendingRadius = radius;
+
     auto *wlWin = dynamic_cast<QtWaylandClient::QWaylandWindow *>(window->handle());
     if (!wlWin || !wlWin->wlSurface() || !wlWin->display()) {
         return;
     }
     if (!m_manager) {
         m_manager = std::make_unique<BackgroundEffectManager>();
+        connect(m_manager.get(), &QWaylandClientExtension::activeChanged, this, &WaylandBlurHelper::applyPending);
+        connect(m_manager.get(), &BackgroundEffectManager::capabilitiesChanged, this, &WaylandBlurHelper::applyPending);
     }
-    if (!m_manager->isActive() || !m_manager->supportsBlur()) {
+    if (!m_manager->isActive()) {
         return;
     }
+
+    const bool effectiveEnabled = enabled && m_manager->supportsBlur();
 
     if (m_boundWindow != window) {
         reset();
         m_boundWindow = window;
     }
 
-    if (m_lastEnabled == enabled && m_lastRect == rect && m_lastRadius == radius) {
+    if (m_lastEnabled == effectiveEnabled && m_lastRect == rect && m_lastRadius == radius) {
         return;
     }
 
-    if (enabled) {
+    if (effectiveEnabled) {
         if (!m_surface) {
             auto *obj = m_manager->get_background_effect(wlWin->wlSurface());
             if (!obj) {
@@ -132,7 +155,10 @@ void WaylandBlurHelper::syncBlur(QWindow *window, bool enabled, const QRect &rec
         m_surface->set_blur_region(nullptr);
     }
 
-    m_lastEnabled = enabled;
+    m_lastEnabled = effectiveEnabled;
     m_lastRect = rect;
     m_lastRadius = radius;
+    if (window->isExposed()) {
+        window->requestUpdate();
+    }
 }

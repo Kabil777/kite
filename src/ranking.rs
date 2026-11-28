@@ -24,6 +24,8 @@ pub fn app_to_result_item(app: &AppItem, is_fav: bool) -> ResultItem {
         action_value: app.exec.clone(),
         is_favorite: is_fav,
         is_header: false,
+        push: false,
+        preview: None,
     }
 }
 
@@ -180,6 +182,8 @@ pub fn make_web_fallback_items(raw_query: &str, include_ddg: bool) -> Vec<Result
         action_value: q.to_string(),
         is_favorite: false,
         is_header: false,
+        push: false,
+        preview: None,
     }];
     if include_ddg {
         out.push(ResultItem {
@@ -195,6 +199,8 @@ pub fn make_web_fallback_items(raw_query: &str, include_ddg: bool) -> Vec<Result
             action_value: format!("https://duckduckgo.com/?q={}", url_encode_component(q)),
             is_favorite: false,
             is_header: false,
+            push: false,
+            preview: None,
         });
     }
     out
@@ -223,6 +229,8 @@ pub fn dmenu_entry_to_result_item(idx: usize, text: &str) -> ResultItem {
         action_value: idx.to_string(),
         is_favorite: false,
         is_header: false,
+        push: false,
+        preview: None,
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "kite_theme.h"
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QTimer>
@@ -127,6 +128,7 @@ private:
     KiteLineEdit *m_entry = nullptr;
     FilterButton *m_filterBtn = nullptr;
     QTimer *m_animTimer = nullptr;
+    QElapsedTimer m_animClock;
     QString m_filterLabel = QStringLiteral("All Types");
     bool m_isStage = false;
     bool m_isDetail = false;

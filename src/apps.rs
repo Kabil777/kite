@@ -83,10 +83,75 @@ fn calculate_frecency_score(entry: &FrecencyEntry, now: u64) -> u32 {
     entry.count * recency_multiplier
 }
 
-fn sanitize_exec(raw: &str) -> String {
-    let mut parts: Vec<&str> = raw.split_whitespace().collect();
-    parts.retain(|p| !p.starts_with('%'));
-    parts.join(" ")
+/// Tokenize a `.desktop` `Exec=` string per the Freedesktop Desktop Entry
+/// specification (quotes + backslash escapes) while stripping field codes (`%u`, `%F`, ...).
+fn parse_desktop_exec(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut was_quoted = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '`' | '$' | '\\') {
+                            cur.push(chars.next().unwrap());
+                        } else {
+                            cur.push('\\');
+                        }
+                    } else {
+                        cur.push('\\');
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            None => {
+                if c.is_whitespace() {
+                    if in_token {
+                        if was_quoted || !cur.starts_with('%') {
+                            args.push(std::mem::take(&mut cur));
+                        } else {
+                            cur.clear();
+                        }
+                        in_token = false;
+                        was_quoted = false;
+                    }
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                    in_token = true;
+                    was_quoted = true;
+                } else if c == '\\' {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                } else {
+                    in_token = true;
+                    cur.push(c);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    if in_token && (was_quoted || !cur.starts_with('%')) {
+        args.push(cur);
+    }
+    args
 }
 
 pub fn desktop_application_dirs() -> Vec<PathBuf> {
@@ -347,13 +412,12 @@ pub fn save_cached_desktop_applications(apps: &[AppItem]) {
 }
 
 pub fn launch_app(exec_cmd: &str) -> std::io::Result<()> {
-    let clean = sanitize_exec(exec_cmd);
-    let parts: Vec<&str> = clean.split_whitespace().collect();
+    let parts = parse_desktop_exec(exec_cmd);
     if parts.is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Empty exec command"));
     }
 
-    let program = parts[0];
+    let program = &parts[0];
     let args = &parts[1..];
 
     Command::new(program)
@@ -371,9 +435,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sanitize_exec() {
-        assert_eq!(sanitize_exec("firefox %u"), "firefox");
-        assert_eq!(sanitize_exec("kitty -e htop %F"), "kitty -e htop");
+    fn test_parse_desktop_exec() {
+        assert_eq!(parse_desktop_exec("firefox %u"), vec!["firefox"]);
+        assert_eq!(
+            parse_desktop_exec("kitty -e htop %F"),
+            vec!["kitty", "-e", "htop"]
+        );
+        assert_eq!(
+            parse_desktop_exec("\"/opt/My App/app-bin\" --name=\"Foo \\\"Bar\\\"\" 'arg with spaces' %U"),
+            vec![
+                "/opt/My App/app-bin",
+                "--name=Foo \"Bar\"",
+                "arg with spaces",
+            ]
+        );
     }
 
     #[test]

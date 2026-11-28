@@ -130,6 +130,10 @@ int main(int argc, char *argv[])
             QTimer::singleShot(250, &win, [&win, pid]() { win.openTestMarketplaceDetail(pid); });
         } else if (args.contains(QStringLiteral("--test-clip-filter"))) {
             QTimer::singleShot(350, &win, &LauncherWindow::openTestClipFilter);
+        } else if (const int htIdx = args.indexOf(QStringLiteral("--test-howto"));
+                   htIdx >= 0 && htIdx + 1 < args.size()) {
+            const QString pid = args.at(htIdx + 1);
+            QTimer::singleShot(250, &win, [&win, pid]() { win.openTestHowto(pid); });
         } else if (args.contains(QStringLiteral("--test-ex-c"))) {
             QTimer::singleShot(450, &win, [&win]() {
                 if (auto *w = win.focusWidget()) {

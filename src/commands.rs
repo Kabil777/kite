@@ -31,14 +31,6 @@ pub struct PluginManifest {
     pub command: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct InputPluginSpec {
-    pub id: String,
-    pub package_dir: PathBuf,
-    pub command: Option<Vec<String>>,
-    pub config: serde_json::Value,
-}
-
 fn user_plugin_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("~/.config"))
@@ -121,6 +113,9 @@ pub fn discover_external_plugins(cfg: Option<&KiteConfig>) -> Vec<CommandItem> {
         if let Ok(entries) = fs::read_dir(&root) {
             for entry_res in entries {
                 let Ok(entry) = entry_res else { continue };
+                if entry.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
                 let path = entry.path();
                 let manifest_path = path.join("plugin.json");
                 if !manifest_path.is_file() {
@@ -269,47 +264,6 @@ pub fn get_all_commands(cfg: Option<&KiteConfig>) -> Vec<CommandItem> {
     cmds
 }
 
-pub fn discover_input_plugin(cfg: Option<&KiteConfig>) -> Option<InputPluginSpec> {
-    let roots = vec![user_plugin_dir(), data_plugin_dir()];
-    for root in roots {
-        if !root.exists() {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry_res in entries {
-            let Ok(entry) = entry_res else { continue };
-            let path = entry.path();
-            let manifest_path = path.join("plugin.json");
-            if !manifest_path.is_file() {
-                continue;
-            }
-            let Ok(content) = fs::read_to_string(&manifest_path) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_str::<PluginManifest>(&content) else {
-                continue;
-            };
-            if manifest.role.as_deref() != Some("input") {
-                continue;
-            }
-            let (enabled, merged_cfg) =
-                crate::config::effective_plugin_config(&manifest.id, &path, cfg);
-            if !enabled {
-                continue;
-            }
-            return Some(InputPluginSpec {
-                id: manifest.id,
-                package_dir: path,
-                command: manifest.command,
-                config: merged_cfg,
-            });
-        }
-    }
-    None
-}
-
 pub fn export_ex_commands(cfg: &KiteConfig) -> serde_json::Value {
     let items: Vec<serde_json::Value> = get_all_commands(Some(cfg))
         .into_iter()
@@ -341,6 +295,8 @@ pub fn command_to_result_item(cmd: &CommandItem, is_fav: bool) -> ResultItem {
         action_value: cmd.action_value.clone(),
         is_favorite: is_fav,
         is_header: false,
+        push: false,
+        preview: None,
     }
 }
 

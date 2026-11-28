@@ -65,10 +65,14 @@ add_executable(kite-shell-qt
     src/filter_menu.cpp
     src/detail_panel.h
     src/detail_panel.cpp
+    src/markdown_doc.h
+    src/markdown_doc.cpp
     src/markdown_view.h
     src/markdown_view.cpp
     src/marketplace_panel.h
     src/marketplace_panel.cpp
+    src/node_view.h
+    src/node_view.cpp
     src/launcher_window.h
     src/launcher_window.cpp
     src/kite_core.h

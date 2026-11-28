@@ -1,7 +1,9 @@
 #include "detail_panel.h"
 #include "kite_models.h"
+#include "node_view.h"
 
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QPainter>
 #include <QPixmap>
 #include <QVBoxLayout>
@@ -77,6 +79,10 @@ DetailPanel::DetailPanel(const KiteTheme &theme, QWidget *parent)
     m_textEdit->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_stack->addWidget(m_textEdit);
 
+    // 4: generic declarative Node preview
+    m_nodePreview = new NodeView(theme, this);
+    m_stack->addWidget(m_nodePreview);
+
     lay->addWidget(m_stack, 1);
 
     // Info footer
@@ -129,6 +135,9 @@ void DetailPanel::applyTheme(const KiteTheme &theme)
 
     m_textEdit->setFont(KiteTheme::pixelFont(theme.resFontFamily, 14, QFont::Normal));
     m_textEdit->setStyleSheet(QStringLiteral("QPlainTextEdit { background: transparent; color: %1; }").arg(theme.text.name()));
+    if (m_nodePreview) {
+        m_nodePreview->applyTheme(theme);
+    }
 
     m_infoBox->setStyleSheet(QStringLiteral("#kiteInfoBox { border-top: 1px solid %1; background: %2; }")
                                  .arg(KiteTheme::withAlpha(theme.text, 0.10).name(QColor::HexArgb),
@@ -161,6 +170,18 @@ void DetailPanel::showMessage(const QString &msg)
     m_infoBox->setVisible(false);
     m_stack->setCurrentIndex(0);
     m_msgLbl->setText(msg);
+}
+
+void DetailPanel::showNode(const QJsonObject &node)
+{
+    m_infoBox->setVisible(false);
+    if (node.isEmpty()) {
+        m_stack->setCurrentIndex(0);
+        m_msgLbl->setText(QStringLiteral("Select an item to preview"));
+        return;
+    }
+    m_nodePreview->setNodes(QJsonArray{node}, true);
+    m_stack->setCurrentIndex(4);
 }
 
 QString DetailPanel::formatSize(qint64 bytes)

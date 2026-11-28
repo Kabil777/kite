@@ -1,2 +1,7 @@
 /target
 /qt/build
+/sdk/rust/target
+/sdk/rust/Cargo.lock
+/examples/go-ports/go-ports
+**/.zig-cache
+**/zig-out

@@ -1,4 +1,4 @@
-use kite_shell::{catalog, config};
+use kite_shell::{catalog, clipboard, config, sdk};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::{Command, Stdio};
@@ -13,6 +13,10 @@ USAGE:
   kite dmenu [options]        Run kite-shell in dmenu mode (reads stdin, prints selection)
                               Options: -p/--prompt <text>, -l/--lines <n>, -i, --index, --only-match, --password
   kite pinentry               Run Assuan pinentry loop using kite-shell (also via pinentry-kite)
+  kite clipboard-watch        Run built-in Wayland clipboard watcher (wl-paste --watch)
+  kite clipboard [cmd]        Manage built-in clipboard history (list, pin, delete, clear)
+  kite config [subcmd]        Print full config with all defaults & plugin values (effective|defaults|path) [--json]
+  kite theme list             List built-in theme presets and active palette
 
   kite source list            List configured catalog sources
   kite source add <name> <url-or-path>
@@ -27,13 +31,22 @@ USAGE:
   kite plugin list            List locally installed plugins
   kite plugin info <id>       Show plugin details and dependency status
   kite plugin config <id>     Print plugin's default config.yaml
-  kite plugin install <id> [--install-deps | --no-deps] [-y|--yes]
-                              Install plugin from catalog and check dependencies
-  kite plugin update [id] [--install-deps | --no-deps] [-y|--yes]
-                              Update installed catalog plugins
+  kite plugin install <id|git-url|gh:owner/repo|path> [--build] [--install-deps | --no-deps] [-y|--yes]
+                              Install plugin from catalog, Git/GitHub repo, or dir (compiles source plugins)
+  kite plugin update [id] [--build] [--install-deps | --no-deps] [-y|--yes]
+                              Update installed plugins via git tags & plugin.json versions (recompiles)
   kite plugin deps <id> [--install] [-y|--yes]
                               Check or interactively install plugin dependencies
   kite plugin uninstall <id>  Remove an installed plugin
+
+  kite sdk list               List supported language SDKs and install status
+  kite sdk install <lang|all> [--source <dir|url>] [--version <tag>] [--remote]
+                              Install one or all plugin SDKs locally or from GitHub Releases
+  kite sdk uninstall <lang|all>
+                              Remove an installed plugin SDK
+  kite sdk path <lang>        Print the installed path for an SDK
+  kite sdk new <id> --lang <lang> [--dir <path>]
+                              Scaffold a new plugin using the installed SDK
 "#
     );
 }
@@ -671,11 +684,11 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "install" => {
-            let (target_opt, dep_mode, auto_yes) = parse_install_flags(&args[1..])?;
+            let (target_opt, dep_mode, auto_yes, force_build) = parse_install_flags(&args[1..])?;
             let target = target_opt.ok_or_else(|| {
-                "Usage: kite plugin install <id> [--install-deps | --no-deps] [-y|--yes]".to_string()
+                "Usage: kite plugin install <id|git-url|gh:owner/repo|path> [--build] [--install-deps | --no-deps] [-y|--yes]".to_string()
             })?;
-            let meta = catalog::install_plugin(&target)?;
+            let meta = catalog::install_plugin_with_options(&target, force_build)?;
             println!(
                 "Installed '{}' v{} from '{}'",
                 meta.id, meta.version, meta.source_name
@@ -684,10 +697,10 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "update" => {
-            let (target_opt, dep_mode, auto_yes) = parse_install_flags(&args[1..])?;
-            let updated = catalog::update_plugins(target_opt.as_deref())?;
+            let (target_opt, dep_mode, auto_yes, force_build) = parse_install_flags(&args[1..])?;
+            let updated = catalog::update_plugins_with_options(target_opt.as_deref(), force_build)?;
             if updated.is_empty() {
-                println!("All catalog plugins are up to date.");
+                println!("All installed plugins are up to date.");
             } else {
                 for m in updated {
                     println!("Updated '{}' to v{} ({})", m.id, m.version, m.source_name);
@@ -715,15 +728,17 @@ enum DepInstallMode {
     Skip,
 }
 
-fn parse_install_flags(args: &[String]) -> Result<(Option<String>, DepInstallMode, bool), String> {
+fn parse_install_flags(args: &[String]) -> Result<(Option<String>, DepInstallMode, bool, bool), String> {
     let mut target: Option<String> = None;
     let mut mode = DepInstallMode::Prompt;
     let mut auto_yes = false;
+    let mut force_build = false;
     for arg in args {
         match arg.as_str() {
             "--install-deps" | "--deps" => mode = DepInstallMode::Install,
             "--no-deps" | "--skip-deps" => mode = DepInstallMode::Skip,
             "-y" | "--yes" => auto_yes = true,
+            "--build" | "--rebuild" => force_build = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{}'", flag));
             }
@@ -736,7 +751,7 @@ fn parse_install_flags(args: &[String]) -> Result<(Option<String>, DepInstallMod
             }
         }
     }
-    Ok((target, mode, auto_yes))
+    Ok((target, mode, auto_yes, force_build))
 }
 
 fn parse_deps_flags(args: &[String]) -> Result<(Option<String>, bool, bool), String> {
@@ -875,6 +890,285 @@ fn handle_post_install_deps(
     }
 }
 
+fn handle_config_cli(args: &[String]) -> Result<(), String> {
+    let as_json = args.iter().any(|a| a == "--json");
+    let sub = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(|s| s.as_str())
+        .unwrap_or("effective");
+    match sub {
+        "effective" | "current" | "all" => {
+            let out = config::export_full_config(false, as_json)?;
+            print!("{}", out);
+            if !out.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        "defaults" | "default" => {
+            let out = config::export_full_config(true, as_json)?;
+            print!("{}", out);
+            if !out.ends_with('\n') {
+                println!();
+            }
+            Ok(())
+        }
+        "path" => {
+            println!("{}", config::get_config_path().display());
+            Ok(())
+        }
+        other => Err(format!(
+            "Unknown config command '{}'. Expected: effective, defaults, path",
+            other
+        )),
+    }
+}
+
+fn handle_theme_cli(args: &[String]) -> Result<(), String> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    match sub {
+        "list" => {
+            let cfg = config::load_config();
+            let active = cfg.theme.trim().to_lowercase().replace(['_', ' '], "-");
+            println!("{:<2} {:<18} {:<10} {:<10} {}", "", "THEME", "BG", "ACCENT", "TEXT");
+            for (name, cols) in config::builtin_themes() {
+                let mark = if active == name { "*" } else { "" };
+                println!(
+                    "{:<2} {:<18} {:<10} {:<10} {}",
+                    mark, name, cols.background, cols.accent, cols.text
+                );
+            }
+            Ok(())
+        }
+        other => Err(format!("Unknown theme command '{}'. Expected: list", other)),
+    }
+}
+
+fn handle_clipboard_cli(args: &[String]) -> Result<(), String> {
+    let cfg = config::load_config();
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    match sub {
+        "list" => {
+            let query = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            let items = clipboard::list_items(query, &cfg.clipboard)?;
+            if items.is_empty() {
+                println!("No clipboard history entries.");
+                return Ok(());
+            }
+            println!("{:<6} {:<18} {}", "ID", "TYPE", "PREVIEW");
+            for it in items {
+                println!("{:<6} {:<18} {}", it.action_value, it.subtitle, it.title);
+            }
+            Ok(())
+        }
+        "pin" => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| "Usage: kite clipboard pin <id>".to_string())?;
+            let pinned = clipboard::toggle_pin(id)?;
+            println!(
+                "{} clipboard item {}",
+                if pinned { "Pinned" } else { "Unpinned" },
+                id
+            );
+            Ok(())
+        }
+        "delete" | "rm" => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| "Usage: kite clipboard delete <id>".to_string())?;
+            clipboard::delete_item(id)?;
+            println!("Deleted clipboard item {}", id);
+            Ok(())
+        }
+        "clear" => {
+            let all = args.iter().any(|a| a == "--all" || a == "-a");
+            let n = clipboard::clear_history(all)?;
+            println!("Cleared {} clipboard item(s)", n);
+            Ok(())
+        }
+        _ => Err(format!(
+            "Unknown clipboard command '{}'. Expected: list, pin, delete, clear",
+            sub
+        )),
+    }
+}
+
+fn handle_clipboard_store(args: &[String]) -> Result<(), String> {
+    let cfg = config::load_config();
+    let mut kind = "text";
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--kind" && i + 1 < args.len() {
+            kind = args[i + 1].as_str();
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    clipboard::handle_watch_event(kind, &cfg.clipboard)
+}
+
+fn parse_flag_value(args: &[String], idx: &mut usize, name: &str) -> Result<Option<String>, String> {
+    let cur = args[*idx].as_str();
+    if let Some(rest) = cur.strip_prefix(&format!("{}=", name)) {
+        *idx += 1;
+        return Ok(Some(rest.to_string()));
+    }
+    if cur == name {
+        let val = args
+            .get(*idx + 1)
+            .ok_or_else(|| format!("Missing value for {}", name))?
+            .clone();
+        *idx += 2;
+        return Ok(Some(val));
+    }
+    Ok(None)
+}
+
+fn handle_sdk(args: &[String]) -> Result<(), String> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
+    match sub {
+        "list" | "ls" => {
+            let sdks = sdk::list_sdks();
+            println!("{:<10} {:<13} {:<10} {}", "LANGUAGE", "STATUS", "VERSION", "PATH");
+            for info in sdks {
+                let status = if info.installed { "installed" } else { "available" };
+                let ver = info.version.as_deref().unwrap_or("-");
+                println!(
+                    "{:<10} {:<13} {:<10} {}",
+                    info.lang,
+                    status,
+                    ver,
+                    info.path.display()
+                );
+            }
+            Ok(())
+        }
+        "install" => {
+            let mut target: Option<String> = None;
+            let mut source: Option<String> = None;
+            let mut version: Option<String> = None;
+            let mut remote_only = false;
+            let mut i = 1usize;
+            while i < args.len() {
+                if let Some(v) = parse_flag_value(args, &mut i, "--source")? {
+                    source = Some(v);
+                } else if let Some(v) = parse_flag_value(args, &mut i, "--version")? {
+                    version = Some(v);
+                } else if args[i] == "--remote" {
+                    remote_only = true;
+                    i += 1;
+                } else if args[i].starts_with('-') {
+                    return Err(format!("Unknown flag '{}'", args[i]));
+                } else if target.is_none() {
+                    target = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    return Err(format!("Unexpected argument '{}'", args[i]));
+                }
+            }
+            let lang = target.ok_or_else(|| {
+                "Usage: kite sdk install <lang|all> [--source <dir|url>] [--version <tag>] [--remote]".to_string()
+            })?;
+            if lang.eq_ignore_ascii_case("all") {
+                for &item in sdk::SUPPORTED_SDKS {
+                    let info = sdk::install_sdk(
+                        item,
+                        source.as_deref(),
+                        version.as_deref(),
+                        remote_only,
+                    )?;
+                    let ver = info.version.as_deref().unwrap_or("local");
+                    println!("Installed '{}' SDK ({}) -> {}", info.lang, ver, info.path.display());
+                }
+            } else {
+                let info = sdk::install_sdk(
+                    &lang,
+                    source.as_deref(),
+                    version.as_deref(),
+                    remote_only,
+                )?;
+                let ver = info.version.as_deref().unwrap_or("local");
+                println!("Installed '{}' SDK ({}) -> {}", info.lang, ver, info.path.display());
+            }
+            Ok(())
+        }
+        "uninstall" | "remove" | "rm" => {
+            let lang = args
+                .get(1)
+                .ok_or_else(|| "Usage: kite sdk uninstall <lang|all>".to_string())?;
+            if lang.eq_ignore_ascii_case("all") {
+                let mut removed = 0usize;
+                for &item in sdk::SUPPORTED_SDKS {
+                    if let Ok(path) = sdk::uninstall_sdk(item) {
+                        println!("Removed '{}' SDK from {}", item, path.display());
+                        removed += 1;
+                    }
+                }
+                if removed == 0 {
+                    println!("No installed SDKs found.");
+                }
+            } else {
+                let path = sdk::uninstall_sdk(lang)?;
+                println!("Removed '{}' SDK from {}", lang, path.display());
+            }
+            Ok(())
+        }
+        "path" => {
+            let lang = args
+                .get(1)
+                .ok_or_else(|| "Usage: kite sdk path <lang>".to_string())?;
+            let dir = sdk::sdk_dir(lang)?;
+            println!("{}", dir.display());
+            Ok(())
+        }
+        "new" | "init" => {
+            let mut plugin_id: Option<String> = None;
+            let mut lang: Option<String> = None;
+            let mut out_dir: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                if let Some(v) = parse_flag_value(args, &mut i, "--lang")? {
+                    lang = Some(v);
+                } else if let Some(v) = parse_flag_value(args, &mut i, "-l")? {
+                    lang = Some(v);
+                } else if let Some(v) = parse_flag_value(args, &mut i, "--dir")? {
+                    out_dir = Some(v);
+                } else if args[i].starts_with('-') {
+                    return Err(format!("Unknown flag '{}'", args[i]));
+                } else if plugin_id.is_none() {
+                    plugin_id = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    return Err(format!("Unexpected argument '{}'", args[i]));
+                }
+            }
+            let id = plugin_id.ok_or_else(|| {
+                "Usage: kite sdk new <plugin-id> --lang <lang> [--dir <path>]".to_string()
+            })?;
+            let chosen_lang = lang.ok_or_else(|| {
+                format!(
+                    "Missing --lang <lang>. Supported: {}",
+                    sdk::SUPPORTED_SDKS.join(", ")
+                )
+            })?;
+            let dest = sdk::scaffold_plugin(
+                &id,
+                &chosen_lang,
+                out_dir.as_deref().map(std::path::Path::new),
+            )?;
+            println!("Scaffolded '{}' ({}) plugin in {}", id, chosen_lang, dest.display());
+            Ok(())
+        }
+        other => Err(format!(
+            "Unknown sdk command '{}'. Expected: list, install, uninstall, path, new",
+            other
+        )),
+    }
+}
+
 fn main() {
     let argv0 = env::args().next().unwrap_or_default();
     let invoked_name = std::path::Path::new(&argv0)
@@ -903,9 +1197,15 @@ fn main() {
         }
         "-d" | "--dmenu" => std::process::exit(run_launch(&args)),
         "pinentry" => std::process::exit(run_pinentry()),
+        "clipboard-watch" => clipboard::run_watch_daemon(),
+        "clipboard-store" => handle_clipboard_store(&args[1..]),
+        "clipboard" => handle_clipboard_cli(&args[1..]),
+        "config" => handle_config_cli(&args[1..]),
+        "theme" | "themes" => handle_theme_cli(&args[1..]),
         "source" => handle_source(&args[1..]),
         "catalog" => handle_catalog(&args[1..]),
         "plugin" | "plugins" => handle_plugin(&args[1..]),
+        "sdk" | "sdks" => handle_sdk(&args[1..]),
         other => Err(format!("Unknown command '{}'. Run 'kite --help'.", other)),
     };
 

@@ -729,8 +729,14 @@ fn default_standard_binds() -> HashMap<String, String> {
         ("alt+return", "actions_menu"),
         ("ctrl+,", "open_settings"),
         ("ctrl+u", "clear_input"),
+        ("ctrl+d", "toggle_favorite"),
+        ("ctrl+shift+d", "toggle_favorite"),
         ("ctrl+shift+c", "copy_name"),
         ("ctrl+shift+i", "copy_id"),
+        ("ctrl+shift+p", "clip_pin"),
+        ("ctrl+shift+x", "clip_delete"),
+        ("ctrl+shift+backspace", "clip_clear_unpinned"),
+        ("ctrl+alt+backspace", "clip_clear_all"),
         ("ctrl+l", "focus_filter"),
         ("ctrl+f", "focus_filter"),
     ]
@@ -746,13 +752,23 @@ fn default_vim_normal_binds() -> HashMap<String, String> {
         ("ctrl+,", "open_settings"),
         ("ctrl+shift+c", "copy_name"),
         ("ctrl+shift+i", "copy_id"),
+        ("ctrl+shift+d", "toggle_favorite"),
+        ("ctrl+shift+u", "clear_input"),
+        ("ctrl+shift+p", "clip_pin"),
+        ("ctrl+shift+x", "clip_delete"),
+        ("ctrl+shift+backspace", "clip_clear_unpinned"),
+        ("ctrl+alt+backspace", "clip_clear_all"),
         ("ctrl+d", "scroll_half_down"),
         ("ctrl+u", "scroll_half_up"),
         ("ctrl+r", "redo"),
         ("ctrl+n", "move_down"),
         ("ctrl+p", "move_up"),
+        ("ctrl+l", "focus_filter"),
+        ("ctrl+f", "focus_filter"),
         ("down", "move_down"),
         ("up", "move_up"),
+        ("left", "move_left"),
+        ("right", "move_right"),
         ("tab", "move_down"),
         ("shift+tab", "move_up"),
         ("return", "activate"),
@@ -776,9 +792,17 @@ fn default_vim_insert_binds() -> HashMap<String, String> {
         ("ctrl+,", "open_settings"),
         ("ctrl+shift+c", "copy_name"),
         ("ctrl+shift+i", "copy_id"),
+        ("ctrl+d", "toggle_favorite"),
+        ("ctrl+shift+d", "toggle_favorite"),
+        ("ctrl+shift+p", "clip_pin"),
+        ("ctrl+shift+x", "clip_delete"),
+        ("ctrl+shift+backspace", "clip_clear_unpinned"),
+        ("ctrl+alt+backspace", "clip_clear_all"),
         ("ctrl+n", "move_down"),
         ("ctrl+p", "move_up"),
         ("ctrl+u", "clear_input"),
+        ("ctrl+l", "focus_filter"),
+        ("ctrl+f", "focus_filter"),
         ("down", "move_down"),
         ("up", "move_up"),
         ("left", "move_left"),
@@ -798,7 +822,15 @@ fn default_vim_visual_binds() -> HashMap<String, String> {
         ("ctrl+[", "escape_normal"),
         ("return", "activate"),
         ("ctrl+k", "actions_menu"),
+        ("alt+return", "actions_menu"),
         ("ctrl+,", "open_settings"),
+        ("ctrl+shift+c", "copy_name"),
+        ("ctrl+shift+i", "copy_id"),
+        ("ctrl+shift+d", "toggle_favorite"),
+        ("ctrl+shift+p", "clip_pin"),
+        ("ctrl+shift+x", "clip_delete"),
+        ("ctrl+shift+backspace", "clip_clear_unpinned"),
+        ("ctrl+alt+backspace", "clip_clear_all"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1258,8 +1290,19 @@ impl InputController {
             "copy_id" => Some(json!({ "type": "copy_id" })),
             "toggle_favorite" => Some(json!({ "type": "toggle_favorite" })),
             "focus_filter" => Some(json!({ "type": "focus_filter" })),
+            "clip_pin" => Some(json!({ "type": "clip_pin" })),
+            "clip_delete" => Some(json!({ "type": "clip_delete" })),
+            "clip_clear_unpinned" => Some(json!({ "type": "clip_clear_unpinned" })),
+            "clip_clear_all" => Some(json!({ "type": "clip_clear_all" })),
             _ => None,
         }
+    }
+
+    fn is_clipboard_action(act: &str) -> bool {
+        matches!(
+            act,
+            "clip_pin" | "clip_delete" | "clip_clear_unpinned" | "clip_clear_all"
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1302,6 +1345,9 @@ impl InputController {
                     return self.build_response(&dummy, true, false, false, false, None, Vec::new());
                 }
                 if act_name == "focus_filter" && !has_filter {
+                    return self.build_response(&dummy, false, true, false, false, None, Vec::new());
+                }
+                if Self::is_clipboard_action(act_name) && stage_id != "clipboard" {
                     return self.build_response(&dummy, false, true, false, false, None, Vec::new());
                 }
                 if (act_name == "move_left" || act_name == "move_right") && (!is_grid || !text.is_empty()) {
@@ -1362,13 +1408,13 @@ impl InputController {
         }
 
         let resp = match st.mode {
-            VimMode::Insert => self.handle_insert(&mut st, key, &spec, ctrl, alt),
+            VimMode::Insert => self.handle_insert(&mut st, key, &spec, ctrl, alt, &sid, has_filter),
             VimMode::Command => self.handle_command(&mut st, key, &spec, ctrl, cfg),
             VimMode::Visual | VimMode::VisualLine => {
-                self.handle_visual(&mut st, key, &spec, ctrl, alt, clipboard_text)
+                self.handle_visual(&mut st, key, &spec, ctrl, alt, &sid, clipboard_text)
             }
             VimMode::Normal => {
-                self.handle_normal(&mut st, key, &spec, ctrl, alt, has_filter, clipboard_text)
+                self.handle_normal(&mut st, key, &spec, ctrl, alt, &sid, has_filter, clipboard_text)
             }
         };
 
@@ -1473,6 +1519,7 @@ impl InputController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_insert(
         &self,
         st: &mut StageState,
@@ -1480,6 +1527,8 @@ impl InputController {
         spec: &str,
         ctrl: bool,
         alt: bool,
+        stage_id: &str,
+        has_filter: bool,
     ) -> InputActionResponse {
         if let Some(bind) = self.vim_insert_binds.get(spec).cloned() {
             match bind.as_str() {
@@ -1509,8 +1558,19 @@ impl InputController {
                     return self.build_response(st, true, false, false, false, None, Vec::new());
                 }
                 other => {
+                    if other == "focus_filter" && !has_filter {
+                        return self.build_response(st, false, true, false, false, None, Vec::new());
+                    }
+                    if Self::is_clipboard_action(other) && stage_id != "clipboard" {
+                        return self.build_response(st, false, true, false, false, None, Vec::new());
+                    }
                     if (other == "move_left" || other == "move_right") && (!st.is_grid || !st.text.is_empty()) {
                         return self.build_response(st, false, true, false, false, None, Vec::new());
+                    }
+                    if other == "clear_input" && !st.text.is_empty() {
+                        st.push_undo();
+                        st.text.clear();
+                        st.cursor = 0;
                     }
                     if let Some(a) = Self::named_action_to_json(other, st.is_grid) {
                         return self.build_response(st, true, false, false, false, None, vec![a]);
@@ -1735,6 +1795,7 @@ impl InputController {
         spec: &str,
         ctrl: bool,
         alt: bool,
+        stage_id: &str,
         has_filter: bool,
         clipboard_text: Option<&str>,
     ) -> InputActionResponse {
@@ -1857,6 +1918,43 @@ impl InputController {
                                 None,
                                 vec![json!({ "type": "move_selection", "delta": -count })],
                             );
+                        }
+                        if other == "move_left" || other == "move_right" {
+                            st.reset_pending();
+                            let delta = if other == "move_left" { -count } else { count };
+                            if st.is_grid && st.text.is_empty() {
+                                return self.build_response(
+                                    st,
+                                    true,
+                                    false,
+                                    false,
+                                    false,
+                                    None,
+                                    vec![json!({ "type": "move_grid_horiz", "delta": delta })],
+                                );
+                            }
+                            st.cursor = clamp_normal_cursor(&st.text, st.cursor + delta);
+                            return self.build_response(st, true, false, false, true, None, Vec::new());
+                        }
+                        if other == "clear_input" {
+                            st.reset_pending();
+                            if !st.text.is_empty() {
+                                st.push_undo();
+                                st.text.clear();
+                                st.cursor = 0;
+                            }
+                            return self.build_response(
+                                st,
+                                true,
+                                false,
+                                false,
+                                false,
+                                None,
+                                vec![json!({ "type": "clear_input" })],
+                            );
+                        }
+                        if Self::is_clipboard_action(other) && stage_id != "clipboard" {
+                            return self.build_response(st, false, true, false, false, None, Vec::new());
                         }
                         if let Some(a) = Self::named_action_to_json(other, st.is_grid) {
                             st.reset_pending();
@@ -2178,6 +2276,7 @@ impl InputController {
         (s, (e + 1).min(n))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_visual(
         &mut self,
         st: &mut StageState,
@@ -2185,6 +2284,7 @@ impl InputController {
         spec: &str,
         ctrl: bool,
         alt: bool,
+        stage_id: &str,
         clipboard_text: Option<&str>,
     ) -> InputActionResponse {
         if let Some(bind) = self.vim_visual_binds.get(spec).cloned() {
@@ -2198,6 +2298,9 @@ impl InputController {
                     return self.build_response(st, true, false, false, false, None, Vec::new());
                 }
                 other => {
+                    if Self::is_clipboard_action(other) && stage_id != "clipboard" {
+                        return self.build_response(st, false, true, false, false, None, Vec::new());
+                    }
                     if let Some(a) = Self::named_action_to_json(other, st.is_grid) {
                         st.reset_pending();
                         st.mode = VimMode::Normal;
@@ -2437,5 +2540,58 @@ mod tests {
         assert!(ctrl.should_fast_passthrough("s", Some('s'), false, false, false));
         let rpw_ret = ctrl.handle_key("Return", &[], "secret", 6, "dmenu_password", false, false, None, None, &cfg);
         assert_eq!(rpw_ret.actions[0]["type"], "activate");
+    }
+
+    #[test]
+    fn test_favorites_and_non_overlapping_keybinds() {
+        // Standard mode: Ctrl+D and Ctrl+Shift+D both toggle favorites
+        let mut std_cfg = KiteConfig::default();
+        std_cfg.vim.enabled = false;
+        let mut std_ctrl = InputController::from_config(&std_cfg);
+        assert!(!std_ctrl.should_fast_passthrough("d", Some('d'), true, false, false));
+        let std_fav = std_ctrl.handle_key("d", &["ctrl".into()], "", 0, "root", false, false, None, None, &std_cfg);
+        assert!(std_fav.handled);
+        assert_eq!(std_fav.actions[0]["type"], "toggle_favorite");
+        let std_fav2 = std_ctrl.handle_key("D", &["ctrl".into(), "shift".into()], "", 0, "root", false, false, None, None, &std_cfg);
+        assert!(std_fav2.handled);
+        assert_eq!(std_fav2.actions[0]["type"], "toggle_favorite");
+
+        // Vim mode: Normal Ctrl+D scrolls half down without overlapping Ctrl+Shift+D (toggle_favorite)
+        let mut vim_cfg = KiteConfig::default();
+        vim_cfg.vim.enabled = true;
+        vim_cfg.vim.start_mode = "normal".into();
+        let mut vim_ctrl = InputController::from_config(&vim_cfg);
+        vim_ctrl.notify_stage("root", false, "hello", Some(0));
+
+        let n_scroll = vim_ctrl.handle_key("d", &["ctrl".into()], "hello", 0, "root", false, false, None, None, &vim_cfg);
+        assert_eq!(n_scroll.actions[0]["type"], "move_page");
+        let n_fav = vim_ctrl.handle_key("D", &["ctrl".into(), "shift".into()], "hello", 0, "root", false, false, None, None, &vim_cfg);
+        assert_eq!(n_fav.actions[0]["type"], "toggle_favorite");
+        let n_clear = vim_ctrl.handle_key("U", &["ctrl".into(), "shift".into()], "hello", 0, "root", false, false, None, None, &vim_cfg);
+        assert_eq!(n_clear.actions[0]["type"], "clear_input");
+        let n_flt = vim_ctrl.handle_key("l", &["ctrl".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(n_flt.actions[0]["type"], "focus_filter");
+
+        // Vim Insert mode: Ctrl+D and Ctrl+Shift+D toggle favorite, Ctrl+L opens filter
+        vim_ctrl.handle_key("i", &[], "", 0, "root", false, false, None, None, &vim_cfg);
+        let i_fav = vim_ctrl.handle_key("d", &["ctrl".into()], "", 0, "root", false, false, None, None, &vim_cfg);
+        assert_eq!(i_fav.actions[0]["type"], "toggle_favorite");
+        let i_fav2 = vim_ctrl.handle_key("D", &["ctrl".into(), "shift".into()], "", 0, "root", false, false, None, None, &vim_cfg);
+        assert_eq!(i_fav2.actions[0]["type"], "toggle_favorite");
+        let i_flt = vim_ctrl.handle_key("l", &["ctrl".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(i_flt.actions[0]["type"], "focus_filter");
+
+        // Clipboard shortcuts work in clipboard stage (standard & vim) and pass through outside clipboard
+        vim_ctrl.notify_stage("clipboard", false, "", Some(0));
+        let c_pin = vim_ctrl.handle_key("P", &["ctrl".into(), "shift".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(c_pin.actions[0]["type"], "clip_pin");
+        let c_del = vim_ctrl.handle_key("X", &["ctrl".into(), "shift".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(c_del.actions[0]["type"], "clip_delete");
+        let c_clr = vim_ctrl.handle_key("BackSpace", &["ctrl".into(), "shift".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(c_clr.actions[0]["type"], "clip_clear_unpinned");
+        let c_all = vim_ctrl.handle_key("BackSpace", &["ctrl".into(), "alt".into()], "", 0, "clipboard", false, true, None, None, &vim_cfg);
+        assert_eq!(c_all.actions[0]["type"], "clip_clear_all");
+        let non_clip = std_ctrl.handle_key("P", &["ctrl".into(), "shift".into()], "", 0, "root", false, false, None, None, &std_cfg);
+        assert!(non_clip.passthrough);
     }
 }

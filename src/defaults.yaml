@@ -5,6 +5,7 @@ window:
   padding: 8
   radius: 8
   opacity: 0.92
+  # Enable compositor background blur (Wayland ext-background-effect-v1; requires opacity < 1.0)
   blur: true
 search:
   height: 72
@@ -28,6 +29,10 @@ icons:
 footer:
   visible: true
   height: 46
+# Built-in theme: default, catppuccin-mocha, catppuccin-latte, tokyo-night, gruvbox-dark,
+# nord, dracula, rose-pine, kanagawa, one-dark, everforest-dark, solarized-dark
+# Custom entries under `colors:` override the active theme.
+theme: default
 colors:
   background: '#232428'
   search: '#2a2b30'
@@ -51,6 +56,15 @@ web:
   max_suggestions: 8
   suggestion_font_size: 16
 clipboard:
+  # builtin: KITE's built-in SQLite + wl-paste watcher (no cliphist required)
+  # cliphist: legacy external cliphist backend
+  backend: builtin
+  max_items: 500
+  max_size_mb: 32
+  # Skip sensitive entries marked by password managers (e.g. x-kde-passwordManagerHint)
+  ignore_sensitive: true
+  # Automatically start 'kite clipboard-watch' in the background when needed
+  auto_watch: true
   # auto: wl-copy on Wayland; xclip, then text-only xsel on X11.
   # Or argv list; optional {mime} argument placeholder, data always via stdin.
   copy_command: auto
@@ -69,9 +83,50 @@ aliases: []
 #   - {id: 'cmd:clipboard', alias: cb}
 gopass:
   store: '' # legacy default; prefer plugins.gopass.config.store
+catalogs:
+  - name: official
+    url: https://raw.githubusercontent.com/Kabil777/kite_plugins/main/catalogue.json
+    enabled: true
+# Set any keybind to 'nop' to unbind a default shortcut.
 keybinds:
-  standard: {}
-  menu: {}
+  standard:
+    escape: pop_or_close
+    down: move_down
+    up: move_up
+    left: move_left
+    right: move_right
+    ctrl+n: move_down
+    ctrl+p: move_up
+    tab: move_down
+    shift+tab: move_up
+    return: activate
+    ctrl+k: actions_menu
+    alt+return: actions_menu
+    'ctrl+,': open_settings
+    ctrl+u: clear_input
+    ctrl+d: toggle_favorite
+    ctrl+shift+d: toggle_favorite
+    ctrl+shift+c: copy_name
+    ctrl+shift+i: copy_id
+    ctrl+shift+p: clip_pin
+    ctrl+shift+x: clip_delete
+    ctrl+shift+backspace: clip_clear_unpinned
+    ctrl+alt+backspace: clip_clear_all
+    ctrl+l: focus_filter
+    ctrl+f: focus_filter
+  menu:
+    escape: close
+    'ctrl+[': close
+    down: move_down
+    up: move_up
+    ctrl+n: move_down
+    ctrl+p: move_up
+    tab: move_down
+    shift+tab: move_up
+    home: select_first
+    end: select_last
+    return: confirm
+    space: confirm
 vim:
   enabled: false
   start_mode: insert
@@ -80,11 +135,94 @@ vim:
   show_indicator: true
   plugin_modes: {}
   keybinds:
-    normal: {}
-    insert: {}
-    visual: {}
-    command: {}
-    menu: {}
+    normal:
+      ctrl+k: actions_menu
+      alt+return: actions_menu
+      'ctrl+,': open_settings
+      ctrl+shift+c: copy_name
+      ctrl+shift+i: copy_id
+      ctrl+shift+d: toggle_favorite
+      ctrl+shift+u: clear_input
+      ctrl+shift+p: clip_pin
+      ctrl+shift+x: clip_delete
+      ctrl+shift+backspace: clip_clear_unpinned
+      ctrl+alt+backspace: clip_clear_all
+      ctrl+d: scroll_half_down
+      ctrl+u: scroll_half_up
+      ctrl+r: redo
+      ctrl+n: move_down
+      ctrl+p: move_up
+      ctrl+l: focus_filter
+      ctrl+f: focus_filter
+      down: move_down
+      up: move_up
+      left: move_left
+      right: move_right
+      tab: move_down
+      shift+tab: move_up
+      return: activate
+      j: move_down
+      k: move_up
+      'G': select_last
+      '/': focus_filter
+    insert:
+      escape: escape_normal
+      'ctrl+[': escape_normal
+      ctrl+w: delete_word_backward
+      ctrl+k: actions_menu
+      alt+return: actions_menu
+      'ctrl+,': open_settings
+      ctrl+shift+c: copy_name
+      ctrl+shift+i: copy_id
+      ctrl+d: toggle_favorite
+      ctrl+shift+d: toggle_favorite
+      ctrl+shift+p: clip_pin
+      ctrl+shift+x: clip_delete
+      ctrl+shift+backspace: clip_clear_unpinned
+      ctrl+alt+backspace: clip_clear_all
+      ctrl+n: move_down
+      ctrl+p: move_up
+      ctrl+u: clear_input
+      ctrl+l: focus_filter
+      ctrl+f: focus_filter
+      down: move_down
+      up: move_up
+      left: move_left
+      right: move_right
+      tab: move_down
+      shift+tab: move_up
+      return: activate
+    visual:
+      escape: escape_normal
+      'ctrl+[': escape_normal
+      return: activate
+      ctrl+k: actions_menu
+      alt+return: actions_menu
+      'ctrl+,': open_settings
+      ctrl+shift+c: copy_name
+      ctrl+shift+i: copy_id
+      ctrl+shift+d: toggle_favorite
+      ctrl+shift+p: clip_pin
+      ctrl+shift+x: clip_delete
+      ctrl+shift+backspace: clip_clear_unpinned
+      ctrl+alt+backspace: clip_clear_all
+    command:
+      escape: cancel
+      'ctrl+[': cancel
+      ctrl+c: cancel
+      return: execute
+      tab: complete
+      backspace: backspace
+    menu:
+      j: move_down
+      k: move_up
+      'G': select_last
+      l: confirm
+      right: confirm
+      h: close
+      left: close
+      q: close
+      '/': close
 pinentry:
   enabled: false
 plugins: {}

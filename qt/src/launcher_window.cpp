@@ -4,14 +4,17 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
 #include <QProcess>
+#include <QScreen>
 #include <QScrollBar>
 #include <QStackedLayout>
 #include <QThread>
@@ -19,6 +22,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 static QString selectedItemCopyText(const KiteResultItem &it)
@@ -26,13 +30,6 @@ static QString selectedItemCopyText(const KiteResultItem &it)
     if (!it.expression.isEmpty()) return it.expression;
     if (!it.actionValue.isEmpty()) return it.actionValue;
     return it.title;
-}
-
-static ViewMode viewModeForPlugin(const QString &pluginId)
-{
-    if (pluginId == QLatin1String("emoji")) return ViewMode::EmojiGrid;
-    if (pluginId == QLatin1String("hyprland-wallpapers")) return ViewMode::GalleryGrid;
-    return ViewMode::List;
 }
 
 static QWidget *wrapViewWithEmptyLabel(QListView *view, QLabel *emptyLbl, QWidget *parent)
@@ -63,7 +60,7 @@ static void configureResultView(QListView *view, ResultModel *model, ResultDeleg
     view->setSelectionMode(QAbstractItemView::SingleSelection);
     view->viewport()->setAutoFillBackground(false);
     view->setAttribute(Qt::WA_TranslucentBackground);
-    view->setStyleSheet(QStringLiteral("QListView { background: transparent; border: none; outline: none; padding: 4px 8px; }"));
+    view->setStyleSheet(QStringLiteral("QListView { background: transparent; border: none; outline: none; padding: 0px; }"));
 }
 
 LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *parent)
@@ -100,7 +97,7 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
     // Page 0: Root list
     m_rootModel = new ResultModel(this);
     m_rootDelegate = new ResultDelegate(m_theme, m_thumbs, this);
-    m_rootView = new QListView(this);
+    m_rootView = new KiteListView(this);
     configureResultView(m_rootView, m_rootModel, m_rootDelegate);
     m_rootEmptyLbl = new QLabel(QStringLiteral("No matching results"), this);
     m_rootPage = wrapViewWithEmptyLabel(m_rootView, m_rootEmptyLbl, this);
@@ -170,11 +167,14 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
             return;
         }
 
+        const QByteArray warmCfg = takeConfigJson().toUtf8();
         QPointer<LauncherWindow> self(this);
-        QThreadPool::globalInstance()->start([self]() {
+        QThreadPool::globalInstance()->start([self, warmCfg]() {
             char *appsJson = kite_scan_apps_json();
             const QByteArray data(appsJson);
             kite_string_free(appsJson);
+            char *warmMath = kite_query_backend_json(warmCfg.constData(), "plugin:calculator ", "");
+            kite_string_free(warmMath);
             QMetaObject::invokeMethod(self, [self, data]() {
                 if (!self) return;
                 if (kite_core_apply_apps_json(self->m_core, data.constData()) && self->m_stages.isEmpty()) {
@@ -195,7 +195,7 @@ void LauncherWindow::ensureStagePage()
 
     m_stageModel = new ResultModel(this);
     m_stageDelegate = new ResultDelegate(m_theme, m_thumbs, this);
-    m_stageView = new QListView(this);
+    m_stageView = new KiteListView(this);
     configureResultView(m_stageView, m_stageModel, m_stageDelegate);
     m_stageEmptyLbl = new QLabel(QStringLiteral("No matching results"), this);
     m_stageEmptyLbl->setFont(KiteTheme::pixelFont(m_theme.resFontFamily, 14, QFont::Medium));
@@ -341,13 +341,155 @@ void LauncherWindow::ensureMarkdownView()
     if (m_markdownView) return;
     m_markdownView = new MarkdownView(m_theme, this);
     m_markdownView->installEventFilter(this);
+    connect(m_markdownView, &MarkdownView::backRequested, this, [this]() {
+        if (!m_howtoOpenPid.isEmpty()) {
+            toggleHowto();
+        }
+    });
+    connect(m_markdownView, &MarkdownView::actionsRequested, this, &LauncherWindow::toggleActionMenu);
+    connect(m_markdownView, &MarkdownView::copiedText, this, [this](const QString &preview) {
+        showToast(QStringLiteral("Copied Snippet"), preview);
+    });
     m_stack->addWidget(m_markdownView);
+}
+
+void LauncherWindow::ensureNodeView()
+{
+    if (m_nodeView) return;
+    m_nodeView = new NodeView(m_theme, this);
+    connect(m_nodeView, &NodeView::nodeEventTriggered, this,
+            [this](const QString &nodeId, const QString &eventName, const QJsonValue &val, const QJsonObject &inputs) {
+                if (m_stages.isEmpty()) return;
+                dispatchPluginNodeEvent(m_stages.last().pluginId, nodeId, eventName, val, inputs);
+            });
+    m_stack->addWidget(m_nodeView);
+}
+
+void LauncherWindow::showNodeStage(const QJsonArray &nodes, const QString &placeholder)
+{
+    ensureNodeView();
+    m_nodeView->setNodes(nodes, false);
+    if (m_detailPanel) m_detailPanel->setVisible(false);
+    m_searchBar->setBackMode(true, true);
+    m_searchBar->setEditable(false);
+    m_searchBar->setFilterVisible(false);
+    if (!placeholder.isEmpty()) {
+        m_searchBar->setPlaceholder(placeholder);
+    }
+    m_stack->setCurrentWidget(m_nodeView);
+    syncInputStageState();
+    updateFooterSelection();
+    m_nodeView->focusFirstInput();
+}
+
+void LauncherWindow::dispatchPluginNodeEvent(
+    const QString &pluginId,
+    const QString &nodeId,
+    const QString &eventName,
+    const QJsonValue &value,
+    const QJsonObject &inputs)
+{
+    if (pluginId.isEmpty() || nodeId.isEmpty()) return;
+    const QString subq = m_searchBar->text();
+    const QByteArray cfgBytes = takeConfigJson().toUtf8();
+    const QJsonObject payload{
+        {QStringLiteral("value"), value},
+        {QStringLiteral("inputs"), inputs},
+    };
+    const QByteArray payloadBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    const QByteArray evBytes = eventName.toUtf8();
+
+    m_searchBar->setLoading(true);
+    QPointer<LauncherWindow> self(this);
+    QThreadPool::globalInstance()->start([self, cfgBytes, pluginId, subq, nodeId, evBytes, payloadBytes]() {
+        char *raw = kite_run_plugin_node_event_json(
+            cfgBytes.constData(),
+            pluginId.toUtf8().constData(),
+            subq.toUtf8().constData(),
+            nodeId.toUtf8().constData(),
+            evBytes.constData(),
+            payloadBytes.constData());
+        const QByteArray bytes(raw);
+        kite_string_free(raw);
+        QMetaObject::invokeMethod(self, [self, bytes, pluginId]() {
+            if (!self) return;
+            self->m_searchBar->setLoading(false);
+            const auto root = QJsonDocument::fromJson(bytes).object();
+            if (!root.value(QStringLiteral("ok")).toBool(false)) {
+                self->showToast(QStringLiteral("Plugin Error"), root.value(QStringLiteral("error")).toString(), true);
+                return;
+            }
+            const auto out = root.value(QStringLiteral("outcome")).toObject();
+            const QString kind = out.value(QStringLiteral("kind")).toString();
+            if (kind == QLatin1String("toast")) {
+                self->showToast(out.value(QStringLiteral("title")).toString(),
+                                out.value(QStringLiteral("body")).toString(),
+                                out.value(QStringLiteral("is_error")).toBool(false));
+                return;
+            }
+            if (kind == QLatin1String("view")) {
+                const QString err = out.value(QStringLiteral("error")).toString();
+                if (!err.isEmpty()) {
+                    self->showToast(QStringLiteral("Plugin Error"), err, true);
+                    return;
+                }
+                const auto items = KiteResultItem::listFromJson(
+                    QJsonDocument(out.value(QStringLiteral("results")).toArray()).toJson(QJsonDocument::Compact));
+                const auto nodes = out.value(QStringLiteral("nodes")).toArray();
+                const auto actions = KitePluginMenuAction::listFromJsonArray(out.value(QStringLiteral("actions")).toArray());
+                QStringList filters;
+                for (const auto &fv : out.value(QStringLiteral("filters")).toArray()) {
+                    filters.append(fv.toString());
+                }
+                KiteSurfaceConfig surf;
+                if (out.value(QStringLiteral("catalog")).isObject()) {
+                    surf = KiteSurfaceConfig::fromJson(out.value(QStringLiteral("catalog")).toObject());
+                } else if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pluginId) {
+                    surf = self->m_stages.last().surface;
+                }
+                if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pluginId) {
+                    auto &cur = self->m_stages.last();
+                    cur.items = items;
+                    cur.nodes = nodes;
+                    cur.surface = surf;
+                    cur.pluginActions = actions;
+                    cur.pluginFilters = filters;
+                    if (!nodes.isEmpty() && items.isEmpty()) {
+                        self->showNodeStage(nodes, !surf.placeholder.isEmpty() ? surf.placeholder : cur.placeholder);
+                    } else {
+                        self->ensureStagePage();
+                        self->applyStageSurface(surf);
+                        const bool showDetail = (pluginId == QLatin1String("clipboard") || surf.viewMode == ViewMode::ListDetail);
+                        self->m_detailPanel->setVisible(showDetail);
+                        self->m_searchBar->setBackMode(true, false);
+                        self->m_searchBar->setEditable(true);
+                        self->m_searchBar->setFilterVisible(!filters.isEmpty(), cur.pluginFilterIdx);
+                        self->m_stack->setCurrentWidget(self->m_stagePage);
+                        self->presentResults(items, surf, KiteUiUtil::emptyHintForPlugin(pluginId));
+                        if (showDetail) self->m_previewTimer->start();
+                        self->syncInputStageState();
+                        self->focusActiveWidget();
+                    }
+                }
+                const QString toast = out.value(QStringLiteral("toast")).toString();
+                if (!toast.isEmpty()) {
+                    self->showToast(toast, QString());
+                }
+            } else {
+                self->showToast(QStringLiteral("Done"), QString());
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void LauncherWindow::focusActiveWidget()
 {
     if (!m_howtoOpenPid.isEmpty() && m_markdownView) {
         m_markdownView->setFocus();
+    } else if (m_nodeView && m_stack && m_stack->currentWidget() == m_nodeView) {
+        m_nodeView->focusFirstInput();
+    } else if (m_searchBar && !m_searchBar->isVisible()) {
+        setFocus();
     } else {
         m_searchBar->grabEntryFocus();
     }
@@ -368,7 +510,11 @@ void LauncherWindow::ensureFilterMenu()
     m_filterMenu->setCore(m_core);
     connect(m_filterMenu, &FilterMenu::optionSelected, this, [this](int idx) {
         m_searchBar->setFilterMenuOpen(false);
-        applyClipboardFilter(idx);
+        if (!m_stages.isEmpty() && m_stages.last().pluginId == QLatin1String("clipboard")) {
+            applyClipboardFilter(idx);
+        } else {
+            applyPluginFilter(idx);
+        }
         focusActiveWidget();
     });
     connect(m_filterMenu, &FilterMenu::closed, this, [this]() {
@@ -391,17 +537,28 @@ void LauncherWindow::toggleFilterMenu(bool forceOpen)
         m_actionPalette->closeMenu();
     }
 
-    const int activeIdx = (!m_stages.isEmpty() && m_stages.last().pluginId == QLatin1String("clipboard"))
-        ? m_stages.last().clipFilterIdx
-        : 0;
-    const QVector<KiteFilterOption> options{
-        {0, QStringLiteral("All Types"), QStringLiteral("\uf03a")},
-        {1, QStringLiteral("Text Only"), QStringLiteral("\uf15c")},
-        {2, QStringLiteral("Images Only"), QStringLiteral("\uf03e")},
-        {3, QStringLiteral("File Paths"), QStringLiteral("\uf07b")},
-        {4, QStringLiteral("Links Only"), QStringLiteral("\uf0c1")},
-        {5, QStringLiteral("Colors Only"), QStringLiteral("\uf1fc")},
-    };
+    int activeIdx = 0;
+    QVector<KiteFilterOption> options;
+    if (!m_stages.isEmpty() && m_stages.last().pluginId == QLatin1String("clipboard")) {
+        activeIdx = m_stages.last().clipFilterIdx;
+        options = {
+            {0, QStringLiteral("All Types"), QStringLiteral("\uf03a")},
+            {1, QStringLiteral("Text Only"), QStringLiteral("\uf15c")},
+            {2, QStringLiteral("Images Only"), QStringLiteral("\uf03e")},
+            {3, QStringLiteral("File Paths"), QStringLiteral("\uf07b")},
+            {4, QStringLiteral("Links Only"), QStringLiteral("\uf0c1")},
+            {5, QStringLiteral("Colors Only"), QStringLiteral("\uf1fc")},
+            {6, QStringLiteral("Pinned Only"), QStringLiteral("\uf08d")},
+        };
+    } else if (!m_stages.isEmpty() && !m_stages.last().pluginFilters.isEmpty()) {
+        activeIdx = m_stages.last().pluginFilterIdx;
+        const auto &filters = m_stages.last().pluginFilters;
+        for (int i = 0; i < filters.size(); ++i) {
+            options.append({i, filters.at(i), QStringLiteral("\uf07b")});
+        }
+    } else {
+        return;
+    }
     if (m_searchBar->layout()) {
         m_searchBar->layout()->activate();
     }
@@ -447,6 +604,7 @@ void LauncherWindow::applyThemeToAll(const KiteTheme &next)
     if (m_detailPanel) m_detailPanel->applyTheme(next);
     if (m_marketplacePanel) m_marketplacePanel->applyTheme(next);
     if (m_markdownView) m_markdownView->applyTheme(next);
+    if (m_nodeView) m_nodeView->applyTheme(next);
     m_footerBar->applyTheme(next);
     if (m_actionPalette) m_actionPalette->applyTheme(next);
     if (m_filterMenu) m_filterMenu->applyTheme(next);
@@ -461,17 +619,23 @@ void LauncherWindow::applyThemeToAll(const KiteTheme &next)
         m_toastLbl->setFont(KiteTheme::pixelFont(next.resFontFamily, 13, QFont::DemiBold));
     }
 
-    setListViewMode(m_rootView, m_rootDelegate, ViewMode::List);
+    KiteSurfaceConfig rootSurf;
+    setListViewMode(m_rootView, m_rootDelegate, rootSurf);
     m_rootView->doItemsLayout();
     m_rootView->viewport()->update();
     if (m_stageView && m_stageDelegate) {
-        const ViewMode stMode = !m_stages.isEmpty() ? m_stages.last().viewMode : ViewMode::List;
-        setListViewMode(m_stageView, m_stageDelegate, stMode);
+        const KiteSurfaceConfig stSurf = !m_stages.isEmpty() ? m_stages.last().surface : rootSurf;
+        applyStageSurface(stSurf);
+        int stCount = 0;
+        for (int i = 0; i < m_stageModel->rowCount(); ++i) {
+            if (const auto *it = m_stageModel->itemAt(i); it && !it->isHeader) ++stCount;
+        }
+        setListViewMode(m_stageView, m_stageDelegate, stSurf, stCount);
         m_stageView->doItemsLayout();
         m_stageView->viewport()->update();
     }
-    update();
     m_blur.syncBlur(windowHandle(), m_theme.shouldBlur(), rect(), m_theme.winRadius);
+    update();
 }
 
 QString LauncherWindow::currentInputStageId() const
@@ -553,44 +717,101 @@ std::optional<KiteResultItem> LauncherWindow::currentSelectedItem() const
     return std::nullopt;
 }
 
-void LauncherWindow::setListViewMode(QListView *view, ResultDelegate *del, ViewMode mode)
+void LauncherWindow::applyStageSurface(const KiteSurfaceConfig &surface)
 {
-    const int vw = std::max(240, view->viewport()->width() > 0 ? view->viewport()->width() : m_theme.winWidth - 16);
-    del->setViewMode(mode, m_theme.emojiColumns, vw);
+    if (m_dmenuMode) return;
+    if (m_howtoOpenPid.isEmpty()) {
+        if (m_searchBar->isVisible() != surface.showSearch) {
+            m_searchBar->setVisible(surface.showSearch);
+        }
+    }
+    const bool showFtr = surface.showFooter && m_theme.footerVisible;
+    if (m_footerBar->isVisible() != showFtr) {
+        m_footerBar->setVisible(showFtr);
+    }
+    if (!surface.placeholder.isEmpty()) {
+        m_searchBar->setPlaceholder(surface.placeholder);
+    }
+}
 
-    if (mode == ViewMode::List) {
+void LauncherWindow::setListViewMode(QListView *view, ResultDelegate *del, const KiteSurfaceConfig &surface, int itemCount)
+{
+    const int fullW = (m_stack && m_stack->width() > 0)
+        ? m_stack->width()
+        : (width() > 0 ? width() : m_theme.winWidth);
+    const int vw = std::max(240, fullW - 16);
+    const int fallbackH = std::max(140, height()
+        - (m_searchBar && m_searchBar->isVisible() ? m_theme.searchHeight : 0)
+        - (m_footerBar && m_footerBar->isVisible() ? m_theme.footerHeight : 0));
+    const int vh = (m_stack && m_stack->height() > 0) ? m_stack->height() : fallbackH;
+    del->setSurface(surface, m_theme.emojiColumns, vw, vh);
+
+    if (surface.viewMode == ViewMode::List || surface.viewMode == ViewMode::ListDetail) {
+        static_cast<KiteListView *>(view)->setViewMargins(8, 4, 8, 4);
         view->setViewMode(QListView::ListMode);
         view->setFlow(QListView::TopToBottom);
         view->setWrapping(false);
         view->setSpacing(0);
+    } else if (surface.viewMode == ViewMode::GalleryStrip) {
+        const QSize cardSz = del->stripCardSize();
+        const int spacing = surface.spacing >= 0 ? surface.spacing : 12;
+        const int topPad = std::max(4, (vh - cardSz.height()) / 2 - spacing);
+        const int leftPad = (itemCount == 1)
+            ? std::max(8, (fullW - cardSz.width()) / 2 - spacing)
+            : 8;
+        static_cast<KiteListView *>(view)->setViewMargins(leftPad, topPad, 0, 4);
+        view->setViewMode(QListView::IconMode);
+        view->setFlow(QListView::LeftToRight);
+        view->setWrapping(false);
+        view->setResizeMode(QListView::Adjust);
+        view->setUniformItemSizes(true);
+        view->setMovement(QListView::Static);
+        view->setSpacing(spacing);
     } else {
+        static_cast<KiteListView *>(view)->setViewMargins(8, 4, 8, 4);
         view->setViewMode(QListView::IconMode);
         view->setFlow(QListView::LeftToRight);
         view->setWrapping(true);
         view->setResizeMode(QListView::Adjust);
         view->setUniformItemSizes(true);
         view->setMovement(QListView::Static);
-        view->setSpacing(0);
+        view->setSpacing(surface.spacing >= 0 ? surface.spacing : 0);
     }
 }
 
 void LauncherWindow::presentResults(const QVector<KiteResultItem> &items, ViewMode mode, const QString &emptyHint)
+{
+    KiteSurfaceConfig surf;
+    surf.viewMode = mode;
+    presentResults(items, surf, emptyHint);
+}
+
+void LauncherWindow::presentResults(const QVector<KiteResultItem> &items, const KiteSurfaceConfig &surface, const QString &emptyHint)
 {
     auto *view = currentListView();
     auto *model = currentModel();
     auto *del = m_stages.isEmpty() ? m_rootDelegate : m_stageDelegate;
     auto *emptyLbl = m_stages.isEmpty() ? m_rootEmptyLbl : m_stageEmptyLbl;
 
-    setListViewMode(view, del, mode);
+    int selectableCount = 0;
+    for (const auto &it : items) {
+        if (!it.isHeader) ++selectableCount;
+    }
+    setListViewMode(view, del, surface, selectableCount);
     model->setItems(items);
 
-    const bool showEmpty = items.isEmpty() && !emptyHint.isEmpty();
-    emptyLbl->setText(emptyHint);
+    const QString resolvedEmpty = !surface.emptyHint.isEmpty() ? surface.emptyHint : emptyHint;
+    const bool showEmpty = items.isEmpty() && !resolvedEmpty.isEmpty();
+    emptyLbl->setText(resolvedEmpty);
     emptyLbl->setVisible(showEmpty);
 
     const int first = model->firstSelectableRow();
     if (first >= 0) {
-        view->setCurrentIndex(model->index(first, 0));
+        const auto firstIdx = model->index(first, 0);
+        view->setCurrentIndex(firstIdx);
+        if (surface.viewMode == ViewMode::GalleryStrip) {
+            view->scrollTo(firstIdx, QAbstractItemView::PositionAtCenter);
+        }
     } else {
         view->clearSelection();
     }
@@ -606,7 +827,8 @@ void LauncherWindow::refreshRootList(const QString &query)
     const auto items = KiteResultItem::listFromJson(QByteArray(raw));
     kite_string_free(raw);
 
-    setListViewMode(m_rootView, m_rootDelegate, ViewMode::List);
+    KiteSurfaceConfig rootSurf;
+    setListViewMode(m_rootView, m_rootDelegate, rootSurf);
     m_rootModel->setItems(items);
     m_rootEmptyLbl->setText(m_dmenuMode ? QStringLiteral("No matching options") : QStringLiteral("No matching results"));
     m_rootEmptyLbl->setVisible(items.isEmpty());
@@ -633,11 +855,49 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
     }
 
     if (m_stages.isEmpty()) {
+        if (!m_dmenuMode) {
+            int idx = 0;
+            while (idx < text.size() && text.at(idx).isSpace()) {
+                ++idx;
+            }
+            if (idx < text.size()) {
+                const QChar firstCh = text.at(idx);
+                QString targetMode;
+                if (firstCh == QLatin1Char(';')) targetMode = QStringLiteral("clipboard");
+                else if (firstCh == QLatin1Char('"')) targetMode = QStringLiteral("emoji");
+                else if (firstCh == QLatin1Char('?')) targetMode = QStringLiteral("web");
+                else if (firstCh == QLatin1Char('=')) targetMode = QStringLiteral("calculator");
+                if (!targetMode.isEmpty()) {
+                    const bool keepInsert = (m_inputMode == QLatin1String("insert"));
+                    QString rest = text.mid(idx + 1);
+                    int rIdx = 0;
+                    while (rIdx < rest.size() && rest.at(rIdx).isSpace()) {
+                        ++rIdx;
+                    }
+                    rest = rest.mid(rIdx);
+                    m_rootQuery.clear();
+                    refreshRootList(QString());
+                    pushStage(targetMode, rest, QString());
+                    if (keepInsert && m_core && kite_core_is_vim_enabled(m_core)
+                        && m_inputMode != QLatin1String("insert")) {
+                        handleToggleModeClicked();
+                    }
+                    return;
+                }
+            }
+        }
         refreshRootList(text);
         if (!m_dmenuMode && kite_is_backend_query(text.toUtf8().constData())) {
+            m_rootEmptyLbl->setVisible(false);
             m_pendingQuery = text;
-            m_debounceTimer->start();
+            if (text.trimmed().startsWith(QLatin1Char('?'))) {
+                m_debounceTimer->start();
+            } else {
+                m_debounceTimer->stop();
+                runQueryForStage(QString(), text, QString());
+            }
         } else {
+            m_debounceTimer->stop();
             ++m_queryGen;
             m_searchBar->setLoading(false);
         }
@@ -710,8 +970,28 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
         return;
     }
 
+    if (top.staticSubStage) {
+        const QString qLow = text.trimmed().toLower();
+        QVector<KiteResultItem> filtered;
+        for (const auto &it : top.clipAllItems) {
+            if (qLow.isEmpty() || it.title.toLower().contains(qLow)
+                || it.subtitle.toLower().contains(qLow)
+                || it.keywords.toLower().contains(qLow)) {
+                filtered.append(it);
+            }
+        }
+        top.items = filtered;
+        presentResults(filtered, top.surface, KiteUiUtil::emptyHintForPlugin(top.pluginId));
+        return;
+    }
+
     m_pendingQuery = text;
-    m_debounceTimer->start();
+    if (top.pluginId == QLatin1String("calculator") || top.pluginId == QLatin1String("math")) {
+        m_debounceTimer->stop();
+        runQueryForStage(top.pluginId, text, top.filesDir);
+    } else {
+        m_debounceTimer->start();
+    }
 }
 
 void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &query, const QString &filesDir)
@@ -739,7 +1019,11 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
             if (!ok) {
                 const QString err = obj.value(QStringLiteral("error")).toString();
                 if (expectedPid.isEmpty()) return;
-                self->presentResults({}, viewModeForPlugin(expectedPid), err);
+                KiteSurfaceConfig errSurf;
+                if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == expectedPid) {
+                    errSurf = self->m_stages.last().surface;
+                }
+                self->presentResults({}, errSurf, err);
                 return;
             }
             const auto backendItems = KiteResultItem::listFromJson(
@@ -755,14 +1039,41 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
                 return;
             }
 
-            if (self->m_stages.isEmpty() || self->m_stages.last().pluginId != expectedPid) return;
+            if (self->m_stages.isEmpty() || self->m_stages.last().pluginId != expectedPid || self->m_stages.last().staticSubStage) return;
             auto &top = self->m_stages.last();
+            top.pluginActions = KitePluginMenuAction::listFromJsonArray(obj.value(QStringLiteral("actions")).toArray());
+            QStringList filters;
+            for (const auto &fv : obj.value(QStringLiteral("filters")).toArray()) {
+                filters.append(fv.toString());
+            }
+            top.pluginFilters = filters;
+            if (top.pluginFilterIdx >= top.pluginFilters.size()) {
+                top.pluginFilterIdx = 0;
+            }
+            const auto catVal = obj.value(QStringLiteral("catalog"));
+            if (catVal.isObject()) {
+                top.surface = KiteSurfaceConfig::fromJson(catVal.toObject());
+            }
+            const auto nodesArr = obj.value(QStringLiteral("nodes")).toArray();
+            top.nodes = nodesArr;
             if (expectedPid == QLatin1String("clipboard")) {
                 top.clipAllItems = backendItems;
                 self->applyClipboardFilter(top.clipFilterIdx);
+            } else if (!nodesArr.isEmpty() && backendItems.isEmpty()) {
+                self->applyStageSurface(top.surface);
+                self->showNodeStage(nodesArr, !top.surface.placeholder.isEmpty() ? top.surface.placeholder : top.placeholder);
             } else {
+                const bool showDetail = (top.surface.viewMode == ViewMode::ListDetail);
+                self->m_detailPanel->setVisible(showDetail);
+                self->applyStageSurface(top.surface);
+                self->m_searchBar->setFilterVisible(!top.pluginFilters.isEmpty(), top.pluginFilterIdx);
                 top.items = backendItems;
-                self->presentResults(backendItems, top.viewMode, KiteUiUtil::emptyHintForPlugin(expectedPid));
+                self->presentResults(backendItems, top.surface, KiteUiUtil::emptyHintForPlugin(expectedPid));
+                if (showDetail) {
+                    self->m_previewTimer->start();
+                }
+                self->syncInputStageState();
+                self->focusActiveWidget();
             }
         }, Qt::QueuedConnection);
     });
@@ -772,21 +1083,52 @@ void LauncherWindow::applyClipboardFilter(int idx)
 {
     if (m_stages.isEmpty() || m_stages.last().pluginId != QLatin1String("clipboard")) return;
     auto &top = m_stages.last();
-    top.clipFilterIdx = std::clamp(idx, 0, 5);
+    top.clipFilterIdx = std::clamp(idx, 0, 6);
     m_searchBar->setFilterVisible(true, top.clipFilterIdx);
 
     static const char *typeNames[] = {"", "Text", "Image", "File Path", "Link", "Color"};
+    const bool pinnedOnly = (top.clipFilterIdx == 6);
     const QString wantedType = (top.clipFilterIdx >= 1 && top.clipFilterIdx <= 5)
         ? QString::fromLatin1(typeNames[top.clipFilterIdx])
         : QString();
     const QString qLow = m_searchBar->text().trimmed().toLower();
 
-    QVector<KiteResultItem> filtered;
+    QVector<KiteResultItem> pinnedItems;
+    QVector<KiteResultItem> suggestionItems;
     for (const auto &it : top.clipAllItems) {
-        if (!wantedType.isEmpty() && it.subtitle != wantedType) continue;
+        if (pinnedOnly) {
+            if (!it.isFavorite) continue;
+        } else if (!wantedType.isEmpty()) {
+            const bool matchesType = (it.subtitle == wantedType)
+                || it.subtitle.endsWith(QStringLiteral(" · ") + wantedType);
+            if (!matchesType) continue;
+        }
         if (!qLow.isEmpty() && !it.title.toLower().contains(qLow) && !it.keywords.toLower().contains(qLow)) continue;
-        filtered.append(it);
+        if (it.isFavorite) {
+            pinnedItems.append(it);
+        } else {
+            suggestionItems.append(it);
+        }
     }
+
+    QVector<KiteResultItem> filtered;
+    auto appendHeader = [&](const QString &id, const QString &title) {
+        KiteResultItem hdr;
+        hdr.id = id;
+        hdr.title = title;
+        hdr.actionType = QStringLiteral("header");
+        hdr.isHeader = true;
+        filtered.append(std::move(hdr));
+    };
+    if (!pinnedItems.isEmpty()) {
+        appendHeader(QStringLiteral("header:clip_pinned"), QStringLiteral("Pinned"));
+        filtered.append(pinnedItems);
+    }
+    if (!suggestionItems.isEmpty()) {
+        appendHeader(QStringLiteral("header:clip_suggestions"), QStringLiteral("Suggestions"));
+        filtered.append(suggestionItems);
+    }
+
     top.items = filtered;
     presentResults(filtered, ViewMode::List, KiteUiUtil::emptyHintForPlugin(QStringLiteral("clipboard")));
     if (filtered.isEmpty()) {
@@ -796,10 +1138,121 @@ void LauncherWindow::applyClipboardFilter(int idx)
     }
 }
 
+void LauncherWindow::triggerClipboardAction(const QString &actionId)
+{
+    if (m_stages.isEmpty() || m_stages.last().pluginId != QLatin1String("clipboard")) {
+        return;
+    }
+    if (actionId == QLatin1String("clip_pin")) {
+        if (const auto sel = currentSelectedItem()) {
+            if (sel->actionType != QLatin1String("clip")) return;
+            const int res = kite_clip_toggle_pin(sel->actionValue.toUtf8().constData());
+            if (res >= 0) {
+                runQueryForStage(QStringLiteral("clipboard"), m_searchBar->text(), QString());
+                showToast(res == 1 ? QStringLiteral("Pinned Entry") : QStringLiteral("Unpinned Entry"), sel->title);
+            }
+        }
+    } else if (actionId == QLatin1String("clip_delete")) {
+        if (const auto sel = currentSelectedItem()) {
+            if (sel->actionType != QLatin1String("clip")) return;
+            if (kite_clip_delete(sel->actionValue.toUtf8().constData())) {
+                runQueryForStage(QStringLiteral("clipboard"), m_searchBar->text(), QString());
+                showToast(QStringLiteral("Deleted Entry"), sel->title);
+            }
+        }
+    } else if (actionId == QLatin1String("clip_clear_unpinned") || actionId == QLatin1String("clip_clear_all")) {
+        const bool all = (actionId == QLatin1String("clip_clear_all"));
+        const int n = kite_clip_clear(all);
+        if (n >= 0) {
+            runQueryForStage(QStringLiteral("clipboard"), m_searchBar->text(), QString());
+            showToast(all ? QStringLiteral("Cleared Clipboard History") : QStringLiteral("Cleared Unpinned History"),
+                      QStringLiteral("%1 removed").arg(n));
+        }
+    }
+}
+
+void LauncherWindow::applyPluginFilter(int idx)
+{
+    if (m_stages.isEmpty()) return;
+    auto &top = m_stages.last();
+    if (idx < 0 || idx >= top.pluginFilters.size()) return;
+    top.pluginFilterIdx = idx;
+    m_searchBar->setFilterVisible(true, idx);
+
+    const QString pid = top.pluginId;
+    const QString label = top.pluginFilters.at(idx);
+    const QString subq = m_searchBar->text();
+    const QByteArray cfgBytes = takeConfigJson().toUtf8();
+    const QByteArray wrapped = QJsonDocument(QJsonArray{label}).toJson(QJsonDocument::Compact);
+    const QByteArray valJson = wrapped.mid(1, wrapped.size() - 2);
+
+    m_searchBar->setLoading(true);
+    QPointer<LauncherWindow> self(this);
+    QThreadPool::globalInstance()->start([self, cfgBytes, pid, subq, valJson]() {
+        char *raw = kite_run_plugin_event_json(
+            cfgBytes.constData(),
+            pid.toUtf8().constData(),
+            subq.toUtf8().constData(),
+            "catalog",
+            valJson.constData());
+        const QByteArray bytes(raw);
+        kite_string_free(raw);
+        QMetaObject::invokeMethod(self, [self, bytes, pid]() {
+            if (!self) return;
+            self->m_searchBar->setLoading(false);
+            const auto root = QJsonDocument::fromJson(bytes).object();
+            if (!root.value(QStringLiteral("ok")).toBool(false)) {
+                self->showToast(QStringLiteral("Filter Error"), root.value(QStringLiteral("error")).toString(), true);
+                return;
+            }
+            const auto out = root.value(QStringLiteral("outcome")).toObject();
+            if (out.value(QStringLiteral("kind")).toString() == QLatin1String("view")) {
+                const QString err = out.value(QStringLiteral("error")).toString();
+                if (!err.isEmpty()) {
+                    self->showToast(QStringLiteral("Plugin Error"), err, true);
+                    return;
+                }
+                const auto items = KiteResultItem::listFromJson(
+                    QJsonDocument(out.value(QStringLiteral("results")).toArray()).toJson(QJsonDocument::Compact));
+                KiteSurfaceConfig surf;
+                if (out.value(QStringLiteral("catalog")).isObject()) {
+                    surf = KiteSurfaceConfig::fromJson(out.value(QStringLiteral("catalog")).toObject());
+                } else if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pid) {
+                    surf = self->m_stages.last().surface;
+                }
+                if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pid) {
+                    self->m_stages.last().items = items;
+                    self->m_stages.last().surface = surf;
+                }
+                self->applyStageSurface(surf);
+                self->presentResults(items, surf, KiteUiUtil::emptyHintForPlugin(pid));
+                self->syncInputStageState();
+                self->focusActiveWidget();
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void LauncherWindow::scheduleClipboardPreview()
 {
-    if (m_stages.isEmpty() || m_stages.last().pluginId != QLatin1String("clipboard")) return;
+    if (m_stages.isEmpty()) return;
+    const auto &top = m_stages.last();
+    if (top.pluginId != QLatin1String("clipboard") && top.surface.viewMode != ViewMode::ListDetail) return;
+
     const auto sel = currentSelectedItem();
+    if (top.surface.viewMode == ViewMode::ListDetail && top.pluginId != QLatin1String("clipboard")) {
+        if (!sel.has_value()) {
+            m_detailPanel->clear();
+        } else if (!sel->preview.isEmpty()) {
+            m_detailPanel->showNode(sel->preview);
+        } else if (!sel->subtitle.isEmpty()) {
+            m_detailPanel->showMessage(sel->title + QStringLiteral("\n\n") + sel->subtitle);
+        } else {
+            m_detailPanel->clear();
+        }
+        return;
+    }
+
     if (!sel.has_value() || sel->actionType != QLatin1String("clip")) {
         m_detailPanel->clear();
         return;
@@ -844,7 +1297,6 @@ void LauncherWindow::pushStage(const QString &pluginId, const QString &initialQu
     m_preExItems.clear();
     if (!m_howtoOpenPid.isEmpty()) {
         m_howtoOpenPid.clear();
-        m_howtoPendingG = false;
         m_searchBar->setVisible(true);
     }
     if (m_filterMenu && m_filterMenu->isOpen()) {
@@ -892,10 +1344,10 @@ void LauncherWindow::pushStage(const QString &pluginId, const QString &initialQu
     st.placeholder = KiteUiUtil::placeholderForPlugin(pluginId);
     st.query = initialQuery;
     st.filesDir = filesDir.isEmpty() ? QDir::homePath() : filesDir;
-    st.viewMode = viewModeForPlugin(pluginId);
     m_stages.append(st);
 
     ensureStagePage();
+    applyStageSurface(st.surface);
     m_searchBar->setBackMode(true, false);
     m_searchBar->setEditable(true);
     m_searchBar->setFilterVisible(pluginId == QLatin1String("clipboard"), 0);
@@ -913,10 +1365,10 @@ void LauncherWindow::pushStage(const QString &pluginId, const QString &initialQu
     if (pluginId == QLatin1String("marketplace")) {
         reloadMarketplace();
     } else {
-        presentResults({}, st.viewMode, QString());
+        presentResults({}, st.surface, QString());
         runQueryForStage(pluginId, initialQuery, st.filesDir);
     }
-    m_searchBar->grabEntryFocus();
+    focusActiveWidget();
 }
 
 void LauncherWindow::popStage()
@@ -937,6 +1389,7 @@ void LauncherWindow::popStage()
     m_searchBar->setLoading(false);
 
     if (m_stages.isEmpty()) {
+        applyStageSurface(KiteSurfaceConfig{});
         m_searchBar->setBackMode(false, false);
         m_searchBar->setEditable(true);
         m_searchBar->setFilterVisible(false);
@@ -947,30 +1400,39 @@ void LauncherWindow::popStage()
         m_stack->setCurrentWidget(m_rootPage);
         refreshRootList(m_rootQuery);
         syncInputStageState();
-        m_searchBar->grabEntryFocus();
+        focusActiveWidget();
         return;
     }
 
     const auto &top = m_stages.last();
     const bool isDetail = top.pluginId.startsWith(QLatin1String("mp_detail:"));
+    applyStageSurface(top.surface);
     m_searchBar->setBackMode(true, isDetail);
     m_searchBar->setEditable(!isDetail);
-    m_searchBar->setFilterVisible(top.pluginId == QLatin1String("clipboard"), top.clipFilterIdx);
+    if (top.pluginId == QLatin1String("clipboard")) {
+        m_searchBar->setFilterVisible(true, top.clipFilterIdx);
+    } else {
+        m_searchBar->setFilterVisible(!top.pluginFilters.isEmpty(), top.pluginFilterIdx);
+    }
     m_suppressTextChange = true;
     m_searchBar->setText(isDetail ? QString() : top.query);
     m_suppressTextChange = false;
-    m_searchBar->setPlaceholder(top.placeholder);
+    m_searchBar->setPlaceholder(!top.surface.placeholder.isEmpty() ? top.surface.placeholder : top.placeholder);
 
     if (isDetail) {
         m_stack->setCurrentWidget(m_marketplacePanel);
+    } else if (!top.nodes.isEmpty() && top.items.isEmpty()) {
+        showNodeStage(top.nodes, !top.surface.placeholder.isEmpty() ? top.surface.placeholder : top.placeholder);
     } else {
-        m_detailPanel->setVisible(top.pluginId == QLatin1String("clipboard"));
+        const bool showDetail = (top.pluginId == QLatin1String("clipboard") || top.surface.viewMode == ViewMode::ListDetail);
+        m_detailPanel->setVisible(showDetail);
         m_stack->setCurrentWidget(m_stagePage);
-        presentResults(top.items, top.viewMode, KiteUiUtil::emptyHintForPlugin(top.pluginId));
+        presentResults(top.items, top.surface, KiteUiUtil::emptyHintForPlugin(top.pluginId));
+        if (showDetail) m_previewTimer->start();
     }
     syncInputStageState();
     updateFooterSelection();
-    m_searchBar->grabEntryFocus();
+    focusActiveWidget();
 }
 
 void LauncherWindow::reloadMarketplace(const QString &reopenDetailId)
@@ -1128,9 +1590,28 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
         return;
     }
 
+    if (at == QLatin1String("back")) {
+        popStage();
+        return;
+    }
+
     if (at == QLatin1String("exec")) {
         if (!item.actionValue.isEmpty()) {
-            QProcess::startDetached(QStringLiteral("sh"), {QStringLiteral("-c"), item.actionValue});
+            QStringList argv;
+            QJsonParseError perr;
+            const auto doc = QJsonDocument::fromJson(item.actionValue.toUtf8(), &perr);
+            if (perr.error == QJsonParseError::NoError && doc.isArray()) {
+                for (const auto &v : doc.array()) {
+                    if (v.isString()) {
+                        argv.append(v.toString());
+                    }
+                }
+            } else {
+                argv = QProcess::splitCommand(item.actionValue);
+            }
+            if (!argv.isEmpty()) {
+                QProcess::startDetached(argv.first(), argv.mid(1));
+            }
         }
         close();
         return;
@@ -1204,11 +1685,16 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
 
         const QString subq = m_searchBar->text();
         const QByteArray cfgBytes = takeConfigJson().toUtf8();
-        const bool closeOnApply = (pid == QLatin1String("hyprland-wallpapers") && resId != QLatin1String("refresh"));
+        const bool closeOnApply = (pid == QLatin1String("hyprland-wallpapers")
+                                   && resId != QLatin1String("refresh")
+                                   && resId != QLatin1String("toggle_layout")
+                                   && resId != QLatin1String("catalog"));
+        const bool shouldPush = item.push;
+        const QString subStageTitle = item.title;
 
         m_searchBar->setLoading(true);
         QPointer<LauncherWindow> self(this);
-        QThreadPool::globalInstance()->start([self, cfgBytes, pid, subq, resId, valJson, closeOnApply]() {
+        QThreadPool::globalInstance()->start([self, cfgBytes, pid, subq, resId, valJson, closeOnApply, shouldPush, subStageTitle]() {
             char *raw = kite_run_plugin_event_json(
                 cfgBytes.constData(),
                 pid.toUtf8().constData(),
@@ -1217,7 +1703,7 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
                 valJson.constData());
             const QByteArray bytes(raw);
             kite_string_free(raw);
-            QMetaObject::invokeMethod(self, [self, bytes, pid, resId, closeOnApply]() {
+            QMetaObject::invokeMethod(self, [self, bytes, pid, resId, closeOnApply, shouldPush, subStageTitle]() {
                 if (!self) return;
                 self->m_searchBar->setLoading(false);
                 const auto root = QJsonDocument::fromJson(bytes).object();
@@ -1248,10 +1734,80 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
                     }
                     const auto items = KiteResultItem::listFromJson(
                         QJsonDocument(out.value(QStringLiteral("results")).toArray()).toJson(QJsonDocument::Compact));
-                    if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pid) {
-                        self->m_stages.last().items = items;
+                    const auto nodes = out.value(QStringLiteral("nodes")).toArray();
+                    const auto actions = KitePluginMenuAction::listFromJsonArray(out.value(QStringLiteral("actions")).toArray());
+                    QStringList filters;
+                    for (const auto &fv : out.value(QStringLiteral("filters")).toArray()) {
+                        filters.append(fv.toString());
                     }
-                    self->presentResults(items, viewModeForPlugin(pid), out.value(QStringLiteral("error")).toString());
+                    KiteSurfaceConfig surf;
+                    if (out.value(QStringLiteral("catalog")).isObject()) {
+                        surf = KiteSurfaceConfig::fromJson(out.value(QStringLiteral("catalog")).toObject());
+                    } else if (!shouldPush && !self->m_stages.isEmpty() && self->m_stages.last().pluginId == pid) {
+                        surf = self->m_stages.last().surface;
+                    }
+                    const bool isNodesOnly = !nodes.isEmpty() && items.isEmpty();
+                    if (shouldPush) {
+                        KiteStage sub;
+                        sub.pluginId = pid;
+                        sub.placeholder = subStageTitle.isEmpty() ? KiteUiUtil::placeholderForPlugin(pid) : subStageTitle;
+                        sub.surface = surf;
+                        sub.items = items;
+                        sub.nodes = nodes;
+                        sub.clipAllItems = items;
+                        sub.pluginActions = actions;
+                        sub.pluginFilters = filters;
+                        sub.staticSubStage = !isNodesOnly;
+                        self->m_stages.append(sub);
+                        self->ensureStagePage();
+                        self->applyStageSurface(sub.surface);
+                        if (isNodesOnly) {
+                            self->showNodeStage(nodes, !surf.placeholder.isEmpty() ? surf.placeholder : sub.placeholder);
+                        } else {
+                            const bool showDetail = (pid == QLatin1String("clipboard") || surf.viewMode == ViewMode::ListDetail);
+                            self->m_detailPanel->setVisible(showDetail);
+                            self->m_searchBar->setBackMode(true, false);
+                            self->m_searchBar->setEditable(true);
+                            self->m_searchBar->setFilterVisible(!filters.isEmpty(), 0);
+                            self->m_suppressTextChange = true;
+                            self->m_searchBar->setText(QString());
+                            self->m_suppressTextChange = false;
+                            self->m_searchBar->setPlaceholder(sub.placeholder);
+                            self->m_stack->setCurrentWidget(self->m_stagePage);
+                            self->presentResults(items, surf, out.value(QStringLiteral("error")).toString());
+                            if (showDetail) self->m_previewTimer->start();
+                        }
+                    } else if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == pid) {
+                        auto &cur = self->m_stages.last();
+                        cur.items = items;
+                        cur.nodes = nodes;
+                        if (cur.staticSubStage) {
+                            cur.clipAllItems = items;
+                        }
+                        cur.surface = surf;
+                        cur.pluginActions = actions;
+                        cur.pluginFilters = filters;
+                        if (cur.pluginFilterIdx >= filters.size()) {
+                            cur.pluginFilterIdx = 0;
+                        }
+                        self->applyStageSurface(cur.surface);
+                        if (isNodesOnly) {
+                            self->showNodeStage(nodes, !surf.placeholder.isEmpty() ? surf.placeholder : cur.placeholder);
+                        } else {
+                            const bool showDetail = (pid == QLatin1String("clipboard") || surf.viewMode == ViewMode::ListDetail);
+                            self->m_detailPanel->setVisible(showDetail);
+                            self->m_searchBar->setBackMode(true, false);
+                            self->m_searchBar->setEditable(true);
+                            self->m_searchBar->setFilterVisible(!filters.isEmpty(), cur.pluginFilterIdx);
+                            self->m_stack->setCurrentWidget(self->m_stagePage);
+                            self->presentResults(items, surf, out.value(QStringLiteral("error")).toString());
+                            if (showDetail) self->m_previewTimer->start();
+                        }
+                    } else {
+                        self->presentResults(items, surf, out.value(QStringLiteral("error")).toString());
+                    }
+                    self->syncInputStageState();
+                    self->focusActiveWidget();
                     const QString toast = out.value(QStringLiteral("toast")).toString();
                     if (!toast.isEmpty()) {
                         self->showToast(toast, QString());
@@ -1335,20 +1891,24 @@ void LauncherWindow::moveSelection(int delta)
     if (next >= 0) {
         const auto idx = model->index(next, 0);
         view->setCurrentIndex(idx);
-        view->scrollTo(idx);
+        const bool centerStrip = !m_stages.isEmpty() && m_stages.last().surface.viewMode == ViewMode::GalleryStrip;
+        view->scrollTo(idx, centerStrip ? QAbstractItemView::PositionAtCenter : QAbstractItemView::EnsureVisible);
     }
 }
 
 void LauncherWindow::moveSelectionGridVertical(int delta)
 {
-    if (m_stages.isEmpty() || m_stages.last().viewMode == ViewMode::List) {
+    if (m_stages.isEmpty() || !m_stages.last().surface.isGrid()
+        || m_stages.last().surface.viewMode == ViewMode::GalleryStrip) {
         moveSelection(delta);
         return;
     }
-    const auto vm = m_stages.last().viewMode;
-    const int cols = (vm == ViewMode::EmojiGrid)
-        ? std::max(1, m_theme.emojiColumns)
-        : std::max(1, (currentListView()->viewport()->width() - 4) / 210);
+    const auto &surf = m_stages.last().surface;
+    const int cols = (surf.viewMode == ViewMode::EmojiGrid)
+        ? std::max(1, surf.columns > 0 ? surf.columns : m_theme.emojiColumns)
+        : (surf.columns > 0
+               ? std::max(1, surf.columns)
+               : std::max(1, (currentListView()->viewport()->width() - 4) / std::max(140, surf.cardWidth > 0 ? surf.cardWidth : 210)));
     moveSelection(delta * cols);
 }
 
@@ -1386,7 +1946,9 @@ void LauncherWindow::jumpSelectionEdge(bool toBottom)
 void LauncherWindow::handleSelectionChanged()
 {
     updateFooterSelection();
-    if (!m_stages.isEmpty() && m_stages.last().pluginId == QLatin1String("clipboard")) {
+    if (!m_stages.isEmpty()
+        && (m_stages.last().pluginId == QLatin1String("clipboard")
+            || m_stages.last().surface.viewMode == ViewMode::ListDetail)) {
         m_previewTimer->start();
     }
 }
@@ -1427,7 +1989,7 @@ void LauncherWindow::syncInputStageState()
         return;
     }
     const QString sid = currentInputStageId();
-    const bool isGrid = !m_stages.isEmpty() && m_stages.last().viewMode != ViewMode::List;
+    const bool isGrid = !m_stages.isEmpty() && m_stages.last().surface.isGrid();
     char *raw = kite_core_input_notify_stage_json(
         m_core,
         sid.toUtf8().constData(),
@@ -1444,7 +2006,7 @@ void LauncherWindow::handleToggleModeClicked()
 {
     if (!kite_core_has_input_plugin(m_core) || m_dmenuPassword) return;
     const QString sid = currentInputStageId();
-    const bool isGrid = !m_stages.isEmpty() && m_stages.last().viewMode != ViewMode::List;
+    const bool isGrid = !m_stages.isEmpty() && m_stages.last().surface.isGrid();
     char *raw = kite_core_input_toggle_mode_json(
         m_core,
         sid.toUtf8().constData(),
@@ -1455,7 +2017,7 @@ void LauncherWindow::handleToggleModeClicked()
     const auto resp = QJsonDocument::fromJson(QByteArray(raw)).object();
     kite_string_free(raw);
     applyInputKeyResponse(resp, true);
-    m_searchBar->grabEntryFocus();
+    focusActiveWidget();
 }
 
 static QVector<KiteResultItem> exItemsFromArray(const QJsonArray &arr)
@@ -1553,10 +2115,17 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
             }
         } else if (type == QLatin1String("toggle_favorite")) {
             if (const auto sel = currentSelectedItem()) {
-                const bool nowFav = kite_core_toggle_favorite(m_core, sel->id.toUtf8().constData());
-                if (m_stages.isEmpty()) refreshRootList(m_rootQuery);
-                showToast(nowFav ? QStringLiteral("Added to Favorites") : QStringLiteral("Removed from Favorites"), sel->title);
+                if (sel->actionType == QLatin1String("app")
+                    || sel->actionType == QLatin1String("plugin")
+                    || sel->actionType == QLatin1String("mode")) {
+                    const bool nowFav = kite_core_toggle_favorite(m_core, sel->id.toUtf8().constData());
+                    if (m_stages.isEmpty()) refreshRootList(m_rootQuery);
+                    showToast(nowFav ? QStringLiteral("Added to Favorites") : QStringLiteral("Removed from Favorites"), sel->title);
+                }
             }
+        } else if (type == QLatin1String("clip_pin") || type == QLatin1String("clip_delete")
+                   || type == QLatin1String("clip_clear_unpinned") || type == QLatin1String("clip_clear_all")) {
+            triggerClipboardAction(type);
         } else if (type == QLatin1String("copy_to_clipboard") || type == QLatin1String("copy")) {
             const QString val = act.contains(QStringLiteral("value"))
                 ? act.value(QStringLiteral("value")).toString()
@@ -1579,7 +2148,7 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
         } else if (type == QLatin1String("ex_start") || type == QLatin1String("ex_list")) {
             if (!m_exOverlayActive) {
                 m_preExItems = currentModel()->items();
-                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().viewMode;
+                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
                 m_exOverlayActive = true;
             }
             const QString filter = act.value(QStringLiteral("filter")).toString();
@@ -1590,7 +2159,7 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
         } else if (type == QLatin1String("ex_completions")) {
             if (!m_exOverlayActive) {
                 m_preExItems = currentModel()->items();
-                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().viewMode;
+                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
                 m_exOverlayActive = true;
             }
             const auto items = exItemsFromArray(act.value(QStringLiteral("items")).toArray());
@@ -1710,6 +2279,16 @@ bool LauncherWindow::handleSearchKey(QKeyEvent *ev)
         return true;
     }
 
+    if (!m_stages.isEmpty() && !m_stages.last().pluginActions.isEmpty()) {
+        const QKeySequence pressed(ev->key() | int(ev->modifiers()));
+        for (const auto &ma : m_stages.last().pluginActions) {
+            if (!ma.shortcut.isEmpty() && QKeySequence::fromString(ma.shortcut, QKeySequence::PortableText) == pressed) {
+                handleActionPaletteTriggered(QStringLiteral("plugin_menu:") + ma.id);
+                return true;
+            }
+        }
+    }
+
     QString keyName, keyChar;
     QStringList modList;
     bool isCtrl = false;
@@ -1721,10 +2300,13 @@ bool LauncherWindow::handleSearchKey(QKeyEvent *ev)
         && !kite_core_input_fast_passthrough(
             m_core, keyName.toUtf8().constData(), keyChar.toUtf8().constData(), isCtrl, isAlt, isShift)) {
         const QString sid = currentInputStageId();
-        const bool isGrid = !m_stages.isEmpty() && m_stages.last().viewMode != ViewMode::List;
+        const bool isGrid = !m_stages.isEmpty() && m_stages.last().surface.isGrid();
+        const QString searchText = (m_dmenuPassword || (m_searchBar && !m_searchBar->isVisible()))
+            ? QString()
+            : m_searchBar->text();
         QJsonObject params{
             {QStringLiteral("key"), keyName},
-            {QStringLiteral("text"), m_dmenuPassword ? QString() : m_searchBar->text()},
+            {QStringLiteral("text"), searchText},
             {QStringLiteral("cursor"), m_searchBar->cursorPosition()},
             {QStringLiteral("modifiers"), QJsonArray::fromStringList(modList)},
             {QStringLiteral("stage_id"), sid},
@@ -1775,17 +2357,18 @@ void LauncherWindow::toggleHowto()
 {
     if (!m_howtoOpenPid.isEmpty()) {
         m_howtoOpenPid.clear();
-        m_howtoPendingG = false;
-        m_searchBar->setVisible(true);
         if (m_stages.isEmpty()) {
+            m_searchBar->setVisible(true);
             m_stack->setCurrentWidget(m_rootPage);
         } else if (m_stages.last().pluginId.startsWith(QLatin1String("mp_detail:"))) {
+            m_searchBar->setVisible(true);
             m_stack->setCurrentWidget(m_marketplacePanel);
         } else {
+            m_searchBar->setVisible(m_stages.last().surface.showSearch);
             m_stack->setCurrentWidget(m_stagePage);
         }
         updateFooterSelection();
-        m_searchBar->grabEntryFocus();
+        focusActiveWidget();
         return;
     }
 
@@ -1806,8 +2389,7 @@ void LauncherWindow::toggleHowto()
 
     ensureMarkdownView();
     m_howtoOpenPid = pid;
-    m_howtoPendingG = false;
-    m_markdownView->setMarkdownContent(md);
+    m_markdownView->setMarkdownContent(md, pid);
     m_searchBar->setVisible(false);
     m_stack->setCurrentWidget(m_markdownView);
     updateFooterSelection();
@@ -1828,11 +2410,34 @@ void LauncherWindow::toggleActionMenu()
     QVector<KiteActionEntry> entries;
     if (!m_howtoOpenPid.isEmpty()) {
         entries.append({QStringLiteral("toggle_howto"), QStringLiteral("Hide Guide (HOWTO.md)"), QStringLiteral("\uf02d"), {QStringLiteral("Esc")}, false});
+        if (m_markdownView && m_markdownView->headingCount() >= 2) {
+            entries.append({QStringLiteral("howto_outline"),
+                            m_markdownView->isOutlineOpen() ? QStringLiteral("Hide Outline") : QStringLiteral("Show Outline"),
+                            QStringLiteral("\uf0cb"), {QStringLiteral("o")}, false});
+        }
         entries.append(KiteActionEntry::separator());
         entries.append({QStringLiteral("settings"), QStringLiteral("Edit YAML Settings"), QStringLiteral("\uf013"), {QStringLiteral("⌃"), QStringLiteral(",")}, false});
         m_actionPalette->openMenu(entries);
         return;
     }
+
+    auto appendPluginActions = [&]() {
+        if (m_stages.isEmpty() || m_stages.last().pluginActions.isEmpty()) return;
+        for (const auto &ma : m_stages.last().pluginActions) {
+            QStringList sc;
+            if (!ma.shortcut.isEmpty()) {
+                sc = ma.shortcut.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+            }
+            entries.append({
+                QStringLiteral("plugin_menu:") + ma.id,
+                ma.title,
+                ma.glyph.isEmpty() ? QStringLiteral("\uf0e7") : ma.glyph,
+                sc,
+                false,
+            });
+        }
+        entries.append(KiteActionEntry::separator());
+    };
 
     const auto sel = currentSelectedItem();
     const QString activePid = m_stages.isEmpty() ? QString() : m_stages.last().pluginId;
@@ -1885,6 +2490,28 @@ void LauncherWindow::toggleActionMenu()
         if (activePid == QLatin1String("marketplace")) {
             entries.append({QStringLiteral("mp_refresh"), QStringLiteral("Refresh Catalogs"), QStringLiteral("\uf021"), {}, false});
             entries.append(KiteActionEntry::separator());
+        } else if (activePid == QLatin1String("clipboard")) {
+            if (sel->actionType == QLatin1String("clip")) {
+                entries.append({QStringLiteral("clip_pin"),
+                                sel->isFavorite ? QStringLiteral("Unpin Item") : QStringLiteral("Pin Item"),
+                                QStringLiteral("\uf08d"),
+                                {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("P")}, false});
+                entries.append({QStringLiteral("clip_delete"),
+                                QStringLiteral("Delete Entry"),
+                                QStringLiteral("\uf1f8"),
+                                {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("X")}, false});
+            }
+            entries.append({QStringLiteral("clip_clear_unpinned"),
+                            QStringLiteral("Clear Unpinned History"),
+                            QStringLiteral("\uf12d"),
+                            {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("⌫")}, false});
+            entries.append({QStringLiteral("clip_clear_all"),
+                            QStringLiteral("Clear All History"),
+                            QStringLiteral("\uf014"),
+                            {QStringLiteral("⌃"), QStringLiteral("⌥"), QStringLiteral("⌫")}, false});
+            entries.append(KiteActionEntry::separator());
+        } else {
+            appendPluginActions();
         }
         entries.append({QStringLiteral("copy_name"), QStringLiteral("Copy Name"), QStringLiteral("\uf0c5"), {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("C")}, false});
         entries.append({QStringLiteral("copy_id"), QStringLiteral("Copy Result ID"), QStringLiteral("\uf0c5"), {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("I")}, false});
@@ -1892,11 +2519,28 @@ void LauncherWindow::toggleActionMenu()
             entries.append({QStringLiteral("copy_ans"), QStringLiteral("Copy Answer"), QStringLiteral("\uf0c5"), {}, false});
         }
         if (sel->actionType == QLatin1String("app") || sel->actionType == QLatin1String("plugin") || sel->actionType == QLatin1String("mode")) {
+            const QStringList favKeys = kite_core_is_vim_enabled(m_core)
+                ? QStringList{QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("D")}
+                : QStringList{QStringLiteral("⌃"), QStringLiteral("D")};
             entries.append({QStringLiteral("toggle_fav"),
                             sel->isFavorite ? QStringLiteral("Remove from Favorites") : QStringLiteral("Add to Favorites"),
-                            QStringLiteral("\uf005"), {}, false});
+                            QStringLiteral("\uf005"), favKeys, false});
         }
         entries.append(KiteActionEntry::separator());
+    } else {
+        if (activePid == QLatin1String("clipboard")) {
+            entries.append({QStringLiteral("clip_clear_unpinned"),
+                            QStringLiteral("Clear Unpinned History"),
+                            QStringLiteral("\uf12d"),
+                            {QStringLiteral("⌃"), QStringLiteral("⇧"), QStringLiteral("⌫")}, false});
+            entries.append({QStringLiteral("clip_clear_all"),
+                            QStringLiteral("Clear All History"),
+                            QStringLiteral("\uf014"),
+                            {QStringLiteral("⌃"), QStringLiteral("⌥"), QStringLiteral("⌫")}, false});
+            entries.append(KiteActionEntry::separator());
+        } else {
+            appendPluginActions();
+        }
     }
     entries.append({QStringLiteral("settings"), QStringLiteral("Edit YAML Settings"), QStringLiteral("\uf013"), {QStringLiteral("⌃"), QStringLiteral(",")}, false});
     m_actionPalette->openMenu(entries);
@@ -1904,10 +2548,29 @@ void LauncherWindow::toggleActionMenu()
 
 void LauncherWindow::handleActionPaletteTriggered(const QString &actionId)
 {
+    if (actionId.startsWith(QLatin1String("plugin_menu:")) && !m_stages.isEmpty()) {
+        const QString maId = actionId.mid(12);
+        for (const auto &ma : m_stages.last().pluginActions) {
+            if (ma.id == maId) {
+                KiteResultItem synth;
+                synth.id = QStringLiteral("plugin:") + m_stages.last().pluginId + QLatin1Char(':') + ma.id;
+                synth.title = ma.title;
+                synth.actionType = ma.actionType;
+                synth.actionValue = ma.actionValue;
+                synth.push = ma.push;
+                activateItem(synth);
+                return;
+            }
+        }
+        return;
+    }
     if (actionId == QLatin1String("primary")) {
         handlePrimaryActivate();
     } else if (actionId == QLatin1String("toggle_howto")) {
         toggleHowto();
+    } else if (actionId == QLatin1String("howto_outline") && m_markdownView) {
+        m_markdownView->toggleOutline();
+        m_markdownView->setFocus();
     } else if (actionId == QLatin1String("mp_toggle_enable") && m_marketplacePanel) {
         const auto &info = m_marketplacePanel->currentInfo();
         const QString pid = info.value(QStringLiteral("id")).toString();
@@ -1938,6 +2601,9 @@ void LauncherWindow::handleActionPaletteTriggered(const QString &actionId)
         }
     } else if (actionId == QLatin1String("mp_refresh")) {
         refreshMarketplaceRefresh();
+    } else if (actionId == QLatin1String("clip_pin") || actionId == QLatin1String("clip_delete")
+               || actionId == QLatin1String("clip_clear_unpinned") || actionId == QLatin1String("clip_clear_all")) {
+        triggerClipboardAction(actionId);
     }
 }
 
@@ -1987,6 +2653,21 @@ void LauncherWindow::openTestClipFilter()
     pushStage(QStringLiteral("clipboard"), QString(), QString());
     QCoreApplication::processEvents();
     toggleFilterMenu(true);
+}
+
+void LauncherWindow::openTestHowto(const QString &pluginId)
+{
+    char *mdRaw = kite_load_plugin_howto(pluginId.toUtf8().constData());
+    if (!mdRaw) return;
+    const QString md = QString::fromUtf8(mdRaw);
+    kite_string_free(mdRaw);
+    ensureMarkdownView();
+    m_howtoOpenPid = pluginId;
+    m_markdownView->setMarkdownContent(md, pluginId);
+    m_searchBar->setVisible(false);
+    m_stack->setCurrentWidget(m_markdownView);
+    updateFooterSelection();
+    m_markdownView->setFocus();
 }
 
 int LauncherWindow::runSelfTest()
@@ -2091,9 +2772,9 @@ int LauncherWindow::runSelfTest()
             qWarning("SELF_TEST_FAIL: FilterMenu 'j' expected row 1, got %d", m_filterMenu->highlightedRow());
             return 18;
         }
-        sendFilterKey(Qt::Key_G, Qt::ShiftModifier); // 'G' -> last row (5)
-        if (m_filterMenu->highlightedRow() != 5) {
-            qWarning("SELF_TEST_FAIL: FilterMenu 'G' expected row 5, got %d", m_filterMenu->highlightedRow());
+        sendFilterKey(Qt::Key_G, Qt::ShiftModifier); // 'G' -> last row (6)
+        if (m_filterMenu->highlightedRow() != 6) {
+            qWarning("SELF_TEST_FAIL: FilterMenu 'G' expected row 6, got %d", m_filterMenu->highlightedRow());
             return 19;
         }
         sendFilterKey(Qt::Key_G);
@@ -2120,6 +2801,33 @@ int LauncherWindow::runSelfTest()
             return 23;
         }
         popStage();
+
+        // Test root prefix shortcuts (;, =, ?, ") from Vim Insert mode
+        if (m_inputMode != QLatin1String("insert")) {
+            sendKey(Qt::Key_I, Qt::NoModifier, QStringLiteral("i"));
+        }
+        for (const auto &pair : QVector<QPair<QString, QString>>{
+                 {QStringLiteral(";"), QStringLiteral("clipboard")},
+                 {QStringLiteral("="), QStringLiteral("calculator")},
+                 {QStringLiteral("?"), QStringLiteral("web")},
+                 {QStringLiteral("\""), QStringLiteral("emoji")}}) {
+            m_searchBar->setText(QString());
+            handleSearchTextEdited(pair.first);
+            if (m_stages.isEmpty() || m_stages.last().pluginId != pair.second) {
+                qWarning("SELF_TEST_FAIL: prefix '%s' did not switch to '%s'",
+                         qPrintable(pair.first), qPrintable(pair.second));
+                return 33;
+            }
+            if (m_inputMode != QLatin1String("insert")) {
+                qWarning("SELF_TEST_FAIL: prefix '%s' did not preserve Vim Insert mode (got '%s')",
+                         qPrintable(pair.first), qPrintable(m_inputMode));
+                return 34;
+            }
+            popStage();
+        }
+        if (m_inputMode != QLatin1String("normal")) {
+            sendKey(Qt::Key_Escape);
+        }
     }
 
     // 3. Stage Esc flow: push marketplace -> push mp_detail:vim -> Esc pops detail -> Esc pops marketplace -> Esc closes
@@ -2189,6 +2897,114 @@ int LauncherWindow::runSelfTest()
                  m_searchBar->entry()->cursorPosition(), m_searchBar->cursorPosition());
         return 29;
     }
+
+    // 6. Redesigned MarkdownView parser, blocks, anchor jump, outline, and search check
+    {
+        ensureMarkdownView();
+        const QString sampleMd = QStringLiteral(
+            "# Guide Title\n\n"
+            "Intro with `inline_code`, **bold**, _snake_case_var_, and [Jump](#details).\n\n"
+            "## Details\n\n"
+            "| Keys | Meaning |\n"
+            "| --- | --- |\n"
+            "| `Ctrl+K` | Open actions |\n\n"
+            "```sh\necho \"hello\" --flag\n```\n\n"
+            "> [!NOTE]\n> Callout body\n\n"
+            "- [x] Done task\n"
+            "- [ ] Pending task\n");
+        m_markdownView->setMarkdownContent(sampleMd, QStringLiteral("vim"));
+        if (m_markdownView->documentTitle() != QLatin1String("Guide Title")
+            || m_markdownView->headingCount() != 2
+            || m_markdownView->blockCount() < 6) {
+            qWarning("SELF_TEST_FAIL: MarkdownView parse unexpected (title=%s headings=%d blocks=%d)",
+                     qPrintable(m_markdownView->documentTitle()),
+                     m_markdownView->headingCount(),
+                     m_markdownView->blockCount());
+            return 30;
+        }
+        if (!m_markdownView->scrollToAnchor(QStringLiteral("#details"))) {
+            qWarning("SELF_TEST_FAIL: MarkdownView failed to resolve #details anchor");
+            return 31;
+        }
+        m_markdownView->toggleOutline();
+        if (!m_markdownView->isOutlineOpen()) {
+            qWarning("SELF_TEST_FAIL: MarkdownView outline did not open");
+            return 32;
+        }
+    }
+
+    // 7. Generic Catalog surface config (strip inside fixed window bounds + restore on pop)
+    {
+        m_dmenuMode = false;
+        m_stack->setVisible(true);
+        setFixedSize(m_theme.winWidth, m_theme.winHeight);
+        show();
+        pushStage(QStringLiteral("hyprland-wallpapers"), QString(), QString());
+        const auto catObj = QJsonDocument::fromJson(
+            R"({"layout":"strip","spacing":14,"show_search":false,"show_footer":false,"selection_style":"fill"})")
+            .object();
+        const KiteSurfaceConfig stripSurf = KiteSurfaceConfig::fromJson(catObj);
+        m_stages.last().surface = stripSurf;
+        applyStageSurface(stripSurf);
+        if (m_searchBar->isVisible() || m_footerBar->isVisible()
+            || width() != m_theme.winWidth || height() != m_theme.winHeight) {
+            qWarning("SELF_TEST_FAIL: Catalog strip surface unexpected (visS=%d visF=%d w=%d h=%d)",
+                     int(m_searchBar->isVisible()), int(m_footerBar->isVisible()), width(), height());
+            return 35;
+        }
+        KiteResultItem singleCard;
+        singleCard.id = QStringLiteral("plugin:hyprland-wallpapers:only");
+        singleCard.title = QStringLiteral("only.png");
+        singleCard.actionType = QStringLiteral("plugin_action");
+        presentResults({singleCard}, stripSurf, QString());
+        m_stageView->doItemsLayout();
+        const QRect singleRect = m_stageView->visualRect(m_stageModel->index(0, 0));
+        const int cardCenterX = m_stageView->viewport()->mapTo(m_stageView, singleRect.center()).x();
+        const int centerDelta = std::abs(cardCenterX - (m_stageView->width() / 2));
+        if (centerDelta > 12) {
+            qWarning("SELF_TEST_FAIL: Single strip card not centered (cardCenterX=%d viewCenterX=%d rect=%d..%d viewW=%d)",
+                     cardCenterX, m_stageView->width() / 2, singleRect.x(), singleRect.right(), m_stageView->width());
+            return 35;
+        }
+        popStage();
+        if (!m_searchBar->isVisible() || width() != m_theme.winWidth || height() != m_theme.winHeight) {
+            qWarning("SELF_TEST_FAIL: popStage failed to restore theme surface (visS=%d w=%d h=%d)",
+                     int(m_searchBar->isVisible()), width(), height());
+            return 36;
+        }
+    }
+
+    // 8. Generic list_detail preview & NodeView form/inputs component rendering
+    {
+        ensureStagePage();
+        KiteSurfaceConfig ldSurf;
+        ldSurf.viewMode = ViewMode::ListDetail;
+        KiteResultItem itemWithPreview;
+        itemWithPreview.id = QStringLiteral("svc:api");
+        itemWithPreview.title = QStringLiteral("api-gateway");
+        itemWithPreview.subtitle = QStringLiteral("healthy");
+        itemWithPreview.actionType = QStringLiteral("copy");
+        itemWithPreview.actionValue = QStringLiteral("https://api.internal");
+        itemWithPreview.preview = QJsonDocument::fromJson(
+            R"({"type":"markdown","id":"p1","props":{"text":"## api-gateway\n\nRunning"}})")
+            .object();
+        m_detailPanel->setVisible(true);
+        presentResults({itemWithPreview}, ldSurf, QString());
+        m_detailPanel->showNode(itemWithPreview.preview);
+
+        ensureNodeView();
+        const QJsonArray formNodes = QJsonDocument::fromJson(
+            R"([{"type":"form","id":"f1","props":{"title":"Demo","submit_text":"Go"},"children":[{"type":"text_input","id":"name","props":{"text":"alice"}},{"type":"select","id":"env","props":{"options":["dev","prod"],"value":"prod"}}]}])")
+            .array();
+        showNodeStage(formNodes, QStringLiteral("Form"));
+        const QJsonObject collected = m_nodeView->collectInputs();
+        if (m_nodeView->renderedNodeCount() < 3
+            || collected.value(QStringLiteral("name")).toString() != QLatin1String("alice")
+            || collected.value(QStringLiteral("env")).toString() != QLatin1String("prod")) {
+            qWarning("SELF_TEST_FAIL: NodeView component rendering/input collection failed");
+            return 38;
+        }
+    }
     return 0;
 }
 
@@ -2244,60 +3060,7 @@ bool LauncherWindow::eventFilter(QObject *obj, QEvent *ev)
     }
 
     if (obj == m_markdownView && ev->type() == QEvent::KeyPress && !m_howtoOpenPid.isEmpty()) {
-        auto *ke = static_cast<QKeyEvent *>(ev);
-        const int k = ke->key();
-        const auto mods = ke->modifiers();
-        const bool ctrl = mods.testFlag(Qt::ControlModifier);
-        const bool shift = mods.testFlag(Qt::ShiftModifier);
-        if (k == Qt::Key_Escape || (k == Qt::Key_Q && !ctrl)) {
-            m_howtoPendingG = false;
-            toggleHowto();
-            return true;
-        }
-        if (ctrl && k == Qt::Key_K) {
-            m_howtoPendingG = false;
-            toggleActionMenu();
-            return true;
-        }
-        if (QScrollBar *vb = m_markdownView->verticalScrollBar()) {
-            const int halfPage = std::max(120, vb->pageStep() / 2);
-            if (m_howtoPendingG) {
-                m_howtoPendingG = false;
-                if (k == Qt::Key_G && !shift && !ctrl) {
-                    vb->setValue(vb->minimum());
-                    return true;
-                }
-            }
-            if (k == Qt::Key_G && !ctrl) {
-                if (shift) {
-                    vb->setValue(vb->maximum());
-                } else {
-                    m_howtoPendingG = true;
-                }
-                return true;
-            }
-            m_howtoPendingG = false;
-            if (k == Qt::Key_J && !ctrl) {
-                vb->setValue(vb->value() + 48);
-                return true;
-            }
-            if (k == Qt::Key_K && !ctrl) {
-                vb->setValue(vb->value() - 48);
-                return true;
-            }
-            if (ctrl && k == Qt::Key_D) {
-                vb->setValue(vb->value() + halfPage);
-                return true;
-            }
-            if (ctrl && k == Qt::Key_U) {
-                vb->setValue(vb->value() - halfPage);
-                return true;
-            }
-            if (k == Qt::Key_Space) {
-                vb->setValue(vb->value() + (shift ? -halfPage : halfPage));
-                return true;
-            }
-        }
+        return m_markdownView->handleReaderKey(static_cast<QKeyEvent *>(ev));
     }
     return QWidget::eventFilter(obj, ev);
 }
@@ -2336,6 +3099,12 @@ void LauncherWindow::keyPressEvent(QKeyEvent *ev)
         } else {
             close();
         }
+        return;
+    }
+    if (!m_howtoOpenPid.isEmpty() && m_markdownView && m_markdownView->handleReaderKey(ev)) {
+        return;
+    }
+    if (m_searchBar && !m_searchBar->isVisible() && m_howtoOpenPid.isEmpty() && handleSearchKey(ev)) {
         return;
     }
     QWidget::keyPressEvent(ev);

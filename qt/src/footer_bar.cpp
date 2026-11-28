@@ -1,10 +1,12 @@
 #include "footer_bar.h"
 
+#include <QDir>
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QStandardPaths>
 
 FooterActionButton::FooterActionButton(QWidget *parent)
     : QWidget(parent)
@@ -81,7 +83,19 @@ FooterBar::FooterBar(const KiteTheme &theme, QWidget *parent)
 
     m_logo = new QLabel(this);
     m_logo->setFixedSize(22, 22);
-    const QPixmap logoPx(QStringLiteral("/home/kabil/.local/share/kite/assets/icons/kite.png"));
+    QPixmap logoPx;
+    const QStringList dataRoots = QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation);
+    for (const QString &root : dataRoots) {
+        for (const QString &sub : {QStringLiteral("/kite-shell/assets/icons/kite.png"),
+                                   QStringLiteral("/kite/assets/icons/kite.png")}) {
+            const QString cand = root + sub;
+            if (QPixmap px(cand); !px.isNull()) {
+                logoPx = px;
+                break;
+            }
+        }
+        if (!logoPx.isNull()) break;
+    }
     if (!logoPx.isNull()) {
         m_logo->setPixmap(logoPx.scaled(22, 22, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     }

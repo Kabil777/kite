@@ -1,9 +1,11 @@
 use crate::config::KiteConfig;
 use crate::model::ResultItem;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendResultDto {
@@ -27,6 +29,8 @@ pub struct BackendResultDto {
     pub tag: String,
     #[serde(default)]
     pub push: bool,
+    #[serde(default)]
+    pub preview: Option<serde_json::Value>,
 }
 
 fn default_icon() -> String {
@@ -34,6 +38,58 @@ fn default_icon() -> String {
 }
 fn default_kind() -> String {
     "copy".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginMenuActionDto {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub glyph: String,
+    #[serde(default)]
+    pub shortcut: String,
+    pub action_type: String,
+    #[serde(default)]
+    pub action_value: serde_json::Value,
+    #[serde(default)]
+    pub push: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct CatalogSurfaceDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_height: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_footer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BackendQueryResult {
+    pub items: Vec<ResultItem>,
+    #[serde(default)]
+    pub actions: Vec<PluginMenuActionDto>,
+    #[serde(default)]
+    pub filters: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CatalogSurfaceDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +102,14 @@ pub struct BackendResponse {
     #[serde(default)]
     pub results: Vec<BackendResultDto>,
     #[serde(default)]
+    pub actions: Vec<PluginMenuActionDto>,
+    #[serde(default)]
+    pub filters: Vec<String>,
+    #[serde(default)]
+    pub catalog: Option<CatalogSurfaceDto>,
+    #[serde(default)]
+    pub nodes: Vec<serde_json::Value>,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -57,6 +121,12 @@ pub enum PluginEventOutcome {
         results: Vec<ResultItem>,
         error: Option<String>,
         toast: Option<String>,
+        actions: Vec<PluginMenuActionDto>,
+        filters: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        catalog: Option<CatalogSurfaceDto>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        nodes: Vec<serde_json::Value>,
     },
     Toast {
         title: String,
@@ -132,6 +202,8 @@ fn map_dto(r: BackendResultDto) -> ResultItem {
         action_value: val_str,
         is_favorite: false,
         is_header: false,
+        push: r.push,
+        preview: r.preview,
     }
 }
 
@@ -379,7 +451,11 @@ pub fn resolve_howto_plugin_id(
 
 pub fn run_core_action(kind: &str, value: &str) -> Result<(), String> {
     if kind == "clip" {
-        return crate::native_plugins::copy_clip_entry(value);
+        let cfg = crate::config::load_config();
+        if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+            return crate::native_plugins::copy_clip_entry(value);
+        }
+        return crate::clipboard::copy_item(value);
     }
     if kind == "focus" {
         match crate::native_plugins::focus_window_native(value) {
@@ -486,10 +562,115 @@ fn plugin_dir_candidates(plugin_id: &str) -> Vec<std::path::PathBuf> {
     candidates
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerProtocol {
+    Ndjson,
+    JsonRpc,
+}
+
+fn resolve_manifest_entrypoint(plugin_dir: &Path) -> Option<(Vec<String>, WorkerProtocol)> {
+    let raw = std::fs::read_to_string(plugin_dir.join("plugin.json")).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| plugin_dir.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("plugin")
+        .to_string();
+
+    if let Some(v) = val.get("entrypoint").or_else(|| val.get("command")) {
+        let proto = if val.get("entrypoint").is_some() {
+            WorkerProtocol::Ndjson
+        } else {
+            WorkerProtocol::JsonRpc
+        };
+        let mut parts: Vec<String> = match v {
+            serde_json::Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                vec![trimmed.to_string()]
+            }
+            serde_json::Value::Array(arr) => {
+                let out: Vec<String> = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if out.is_empty() {
+                    return None;
+                }
+                out
+            }
+            _ => return None,
+        };
+        if parts[0] == "python3" || parts[0] == "python" {
+            parts[0] = kite_python();
+        } else if !parts[0].contains("..") {
+            let candidate = plugin_dir.join(&parts[0]);
+            if candidate.is_file() {
+                parts[0] = candidate.to_string_lossy().to_string();
+            }
+        }
+        return Some((parts, proto));
+    }
+
+    if let Some(raw_sdk) = val.get("sdk").and_then(|v| v.as_str()) {
+        if let Ok(lang) = crate::sdk::normalize_lang(raw_sdk) {
+            match lang {
+                "go" | "rust" | "zig" => {
+                    let local_bin = plugin_dir.join(&id);
+                    let target = if local_bin.is_file() {
+                        local_bin
+                    } else {
+                        crate::catalog::managed_bin_root().join(&id)
+                    };
+                    return Some((vec![target.to_string_lossy().to_string()], WorkerProtocol::Ndjson));
+                }
+                "node" => {
+                    let entry = val
+                        .get("entry")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("plugin.mjs")
+                        .to_string();
+                    return Some((vec!["node".to_string(), entry], WorkerProtocol::Ndjson));
+                }
+                "ruby" => {
+                    let entry = val
+                        .get("entry")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("plugin.rb")
+                        .to_string();
+                    return Some((vec!["ruby".to_string(), entry], WorkerProtocol::Ndjson));
+                }
+                "python" => {
+                    return Some((
+                        vec![kite_python(), "-m".to_string(), "plugin_api".to_string()],
+                        WorkerProtocol::Ndjson,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if plugin_dir.join("__init__.py").is_file() {
+        return Some((
+            vec![kite_python(), "-m".to_string(), "plugin_api".to_string()],
+            WorkerProtocol::Ndjson,
+        ));
+    }
+    None
+}
+
 fn find_plugin_dir(plugin_id: &str) -> Option<std::path::PathBuf> {
     plugin_dir_candidates(plugin_id)
         .into_iter()
-        .find(|p| p.join("plugin.json").is_file() && p.join("__init__.py").is_file())
+        .find(|p| p.join("plugin.json").is_file() && resolve_manifest_entrypoint(p).is_some())
 }
 
 fn plugin_howto_path_in_dirs(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
@@ -511,38 +692,344 @@ pub fn load_plugin_howto(plugin_id: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn run_python_plugin_script(
+struct Api2Worker {
+    plugin_id: String,
+    plugin_dir: PathBuf,
+    protocol: WorkerProtocol,
+    rpc_seq: u64,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for Api2Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn normalize_jsonrpc_action(
+    plugin_id: &str,
+    id: &str,
+    act: Option<&serde_json::Value>,
+) -> (String, serde_json::Value, bool) {
+    let Some(a) = act.and_then(|v| v.as_object()) else {
+        return ("noop".to_string(), serde_json::Value::String(String::new()), false);
+    };
+    let mut kind = a.get("type").and_then(|v| v.as_str()).unwrap_or("noop").to_string();
+    let mut val = a.get("value").cloned().unwrap_or_else(|| serde_json::Value::String(String::new()));
+    let push = a.get("push").and_then(|v| v.as_bool()).unwrap_or(false);
+    if kind == "activate" {
+        kind = "plugin_action".to_string();
+        val = serde_json::json!({"result_id": id, "value": val});
+    } else if kind == "clipboard" {
+        kind = "clip".to_string();
+    }
+    let _ = plugin_id;
+    (kind, val, push)
+}
+
+fn normalize_jsonrpc_view(plugin_id: &str, data: &serde_json::Value, is_event: bool) -> serde_json::Value {
+    let mut rows = Vec::new();
+    if let Some(arr) = data.get("results").and_then(|v| v.as_array()) {
+        for r in arr.iter().take(240) {
+            let raw_id = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let (kind, val, push) = normalize_jsonrpc_action(plugin_id, raw_id, r.get("action"));
+            rows.push(serde_json::json!({
+                "id": format!("plugin:{}:{}", plugin_id, raw_id),
+                "title": r.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "subtitle": r.get("subtitle").and_then(|v| v.as_str()).unwrap_or(""),
+                "icon": r.get("icon").and_then(|v| v.as_str()).unwrap_or("application-x-executable"),
+                "glyph": r.get("glyph").and_then(|v| v.as_str()).unwrap_or(""),
+                "keywords": r.get("keywords").and_then(|v| v.as_str()).unwrap_or(""),
+                "expression": "",
+                "kind": kind,
+                "value": val,
+                "tag": r.get("tag").and_then(|v| v.as_str()).unwrap_or(""),
+                "push": push,
+                "preview": r.get("preview").cloned(),
+            }));
+        }
+    }
+    let mut actions = Vec::new();
+    if let Some(arr) = data.get("actions").and_then(|v| v.as_array()) {
+        for ma in arr {
+            let maid = ma.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let (akind, aval, apush) = normalize_jsonrpc_action(plugin_id, maid, ma.get("action"));
+            actions.push(serde_json::json!({
+                "id": maid,
+                "title": ma.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "glyph": ma.get("glyph").and_then(|v| v.as_str()).unwrap_or(""),
+                "shortcut": ma.get("shortcut").and_then(|v| v.as_str()).unwrap_or(""),
+                "action_type": akind,
+                "action_value": aval,
+                "push": apush,
+            }));
+        }
+    }
+    let cat = data.get("catalog").cloned().unwrap_or(serde_json::Value::Null);
+    let filters = cat
+        .get("filters")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let nodes = data
+        .get("nodes")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let toast_text = data.get("toast").and_then(|t| {
+        let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let msg = t.get("message").or_else(|| t.get("body")).and_then(|v| v.as_str()).unwrap_or("");
+        if title.is_empty() && msg.is_empty() {
+            None
+        } else if msg.is_empty() {
+            Some(title.to_string())
+        } else {
+            Some(format!("{}: {}", title, msg))
+        }
+    });
+    let mut obj = serde_json::json!({
+        "status": "ok",
+        "results": rows,
+        "nodes": nodes,
+        "actions": actions,
+        "filters": filters,
+        "catalog": if cat.is_object() { cat } else { serde_json::Value::Null },
+        "error": data.get("error").cloned().unwrap_or(serde_json::Value::Null),
+        "toast": toast_text,
+    });
+    if is_event {
+        obj["type"] = serde_json::Value::String("view".to_string());
+    }
+    obj
+}
+
+impl Api2Worker {
+    fn spawn(plugin_id: &str, plugin_dir: &Path) -> Result<Self, String> {
+        let (mut argv, protocol) = resolve_manifest_entrypoint(plugin_dir)
+            .ok_or_else(|| format!("Plugin {} has no valid entrypoint", plugin_id))?;
+        let managed_bin = crate::catalog::managed_bin_root();
+        let needs_compile = (!Path::new(&argv[0]).is_file()
+            && (argv[0].starts_with("./")
+                || argv[0].contains('/')
+                || Path::new(&argv[0]).starts_with(&managed_bin)))
+            && !matches!(argv[0].as_str(), "sh" | "node" | "ruby" | "python" | "python3");
+        if needs_compile {
+            let target_path = if Path::new(&argv[0]).is_absolute() {
+                PathBuf::from(&argv[0])
+            } else {
+                plugin_dir.join(&argv[0])
+            };
+            if !target_path.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(plugin_dir.join("plugin.json")) {
+                    if let Ok(manifest_val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        let out_dir = if target_path.starts_with(&managed_bin) {
+                            Some(managed_bin.as_path())
+                        } else {
+                            None
+                        };
+                        if let Some(built) = crate::catalog::compile_plugin_in_staging(
+                            plugin_dir,
+                            out_dir,
+                            plugin_id,
+                            &manifest_val,
+                            false,
+                        )? {
+                            argv[0] = built.to_string_lossy().to_string();
+                        }
+                    }
+                }
+            } else {
+                argv[0] = target_path.to_string_lossy().to_string();
+            }
+        }
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .current_dir(plugin_dir)
+            .env("KITE_PLUGIN_ID", plugin_id)
+            .env("KITE_PLUGIN_DIR", plugin_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        if let Ok(pythonpath) = crate::commands::pythonpath_with_plugin_api(Some(plugin_dir)) {
+            cmd.env("PYTHONPATH", pythonpath);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn plugin worker {}: {}", plugin_id, e))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("Plugin {} stdin unavailable", plugin_id))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("Plugin {} stdout unavailable", plugin_id))?;
+
+        let mut worker = Self {
+            plugin_id: plugin_id.to_string(),
+            plugin_dir: plugin_dir.to_path_buf(),
+            protocol,
+            rpc_seq: 1,
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        };
+
+        if worker.protocol == WorkerProtocol::JsonRpc {
+            let init = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": worker.rpc_seq,
+                "method": "initialize",
+                "params": {
+                    "api_version": 2,
+                    "wire_version": 1,
+                    "plugin_id": plugin_id,
+                    "config": {}
+                }
+            });
+            worker.rpc_seq += 1;
+            let _ = worker.send_raw_line(&init)?;
+        }
+        Ok(worker)
+    }
+
+    fn send_raw_line(&mut self, req: &serde_json::Value) -> Result<String, String> {
+        let mut payload = serde_json::to_string(req).map_err(|e| e.to_string())?;
+        payload.push('\n');
+        self.stdin
+            .write_all(payload.as_bytes())
+            .map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())?;
+
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Plugin worker closed stdout".to_string());
+        }
+        Ok(line)
+    }
+
+    fn call_once(&mut self, req: &serde_json::Value) -> Result<String, String> {
+        if self.protocol == WorkerProtocol::Ndjson {
+            return self.send_raw_line(req);
+        }
+
+        let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("search");
+        let seq = self.rpc_seq;
+        self.rpc_seq += 1;
+        let is_event = op == "event";
+        let rpc_req = if is_event {
+            let rid = req.get("result_id").and_then(|v| v.as_str()).unwrap_or("");
+            let ev_name = req
+                .get("event")
+                .and_then(|v| v.as_str())
+                .unwrap_or(if rid == "catalog" { "filter" } else { "activate" });
+            let mut payload = serde_json::json!({
+                "value": req.get("value").cloned().unwrap_or(serde_json::Value::Null),
+                "query": req.get("query").and_then(|v| v.as_str()).unwrap_or(""),
+            });
+            if let Some(inputs) = req.get("inputs") {
+                payload["inputs"] = inputs.clone();
+            }
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": seq,
+                "method": "handle_event",
+                "params": {
+                    "event": {
+                        "node_id": rid,
+                        "name": ev_name,
+                        "payload": payload,
+                    },
+                    "settings": req.get("settings").cloned().unwrap_or_else(|| serde_json::json!({})),
+                }
+            })
+        } else {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": seq,
+                "method": "search",
+                "params": {
+                    "query": req.get("query").and_then(|v| v.as_str()).unwrap_or(""),
+                    "settings": req.get("settings").cloned().unwrap_or_else(|| serde_json::json!({})),
+                }
+            })
+        };
+
+        let raw = self.send_raw_line(&rpc_req)?;
+        let val: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON-RPC output: {}", e))?;
+        if let Some(err) = val.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Plugin JSON-RPC error");
+            return Ok(serde_json::json!({"status": "error", "type": "toast", "title": "Plugin Error", "body": msg, "is_error": true, "error": msg}).to_string());
+        }
+        let result = val.get("result").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let rkind = result.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let data = result.get("data").cloned().unwrap_or(result.clone());
+        let translated = match rkind {
+            "toast" => {
+                let title = data.get("title").and_then(|v| v.as_str()).unwrap_or("Notice");
+                let body = data.get("message").or_else(|| data.get("body")).and_then(|v| v.as_str()).unwrap_or("");
+                let tone = data.get("tone").and_then(|v| v.as_str()).unwrap_or("info");
+                serde_json::json!({
+                    "type": "toast",
+                    "title": title,
+                    "body": body,
+                    "is_error": tone == "error",
+                })
+            }
+            "view" => normalize_jsonrpc_view(&self.plugin_id, &data, is_event),
+            _ => serde_json::json!({"type": "ok"}),
+        };
+        Ok(translated.to_string())
+    }
+}
+
+fn api2_workers() -> &'static Mutex<HashMap<String, Arc<Mutex<Api2Worker>>>> {
+    static WORKERS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Api2Worker>>>>> = OnceLock::new();
+    WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn call_api2_worker(
     plugin_id: &str,
     plugin_dir: &Path,
-    script: &str,
-    extra_args: &[&str],
-) -> Result<Vec<u8>, String> {
-    let pythonpath = crate::commands::pythonpath_with_plugin_api(Some(plugin_dir))?;
-    let mut args = vec!["-c", script];
-    args.extend_from_slice(extra_args);
-
-    let output = Command::new(kite_python())
-        .args(&args)
-        .env("PYTHONPATH", pythonpath)
-        .output()
-        .map_err(|e| format!("Failed to run plugin {}: {}", plugin_id, e))?;
-
-    if output.stdout.is_empty() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Plugin {} returned empty response", plugin_id)
+    req: &serde_json::Value,
+) -> Result<String, String> {
+    let worker_arc = {
+        let mut map = api2_workers().lock().map_err(|_| "Worker lock poisoned".to_string())?;
+        if let Some(existing) = map.get(plugin_id) {
+            existing.clone()
         } else {
-            err
-        });
+            let spawned = Arc::new(Mutex::new(Api2Worker::spawn(plugin_id, plugin_dir)?));
+            map.insert(plugin_id.to_string(), spawned.clone());
+            spawned
+        }
+    };
+
+    let mut worker = worker_arc.lock().map_err(|_| "Plugin worker lock poisoned".to_string())?;
+    let dir_changed = worker.plugin_dir != plugin_dir;
+    if dir_changed || worker.child.try_wait().ok().flatten().is_some() {
+        *worker = Api2Worker::spawn(plugin_id, plugin_dir)?;
     }
-    Ok(output.stdout)
+    match worker.call_once(req) {
+        Ok(line) => Ok(line),
+        Err(_) => {
+            *worker = Api2Worker::spawn(plugin_id, plugin_dir)?;
+            worker.call_once(req)
+        }
+    }
 }
 
 fn run_api2_plugin_search(
     plugin_id: &str,
     subquery: &str,
     cfg: &KiteConfig,
-) -> Result<Vec<ResultItem>, String> {
+) -> Result<BackendQueryResult, String> {
     let plugin_dir = find_plugin_dir(plugin_id)
         .ok_or_else(|| format!("Plugin \"{}\" not found", plugin_id))?;
 
@@ -551,74 +1038,35 @@ fn run_api2_plugin_search(
     if !enabled {
         return Err(format!("Plugin \"{}\" is disabled", plugin_id));
     }
-    let settings_json = serde_json::to_string(&settings_val).unwrap_or_else(|_| "{}".to_string());
 
-    let runner = r#"
-import importlib.util, json, pathlib, sys
-import plugin_api as api
+    let req = serde_json::json!({
+        "op": "search",
+        "query": subquery,
+        "settings": settings_val,
+    });
+    let line = call_api2_worker(plugin_id, &plugin_dir, &req)?;
 
-plugin_id, plugin_dir, subquery, settings_raw = sys.argv[1:5]
-settings = json.loads(settings_raw)
-host_cfg = {'plugins': {plugin_id: {'config': settings}}, plugin_id: settings}
-host = api.HostServices(host_cfg, lambda: False, lambda name, args: None)
-
-pkg = 'kite_plugin_' + ''.join(c if c.isalnum() else '_' for c in plugin_id)
-spec = importlib.util.spec_from_file_location(pkg, str(pathlib.Path(plugin_dir) / '__init__.py'), submodule_search_locations=[plugin_dir])
-mod = importlib.util.module_from_spec(spec)
-sys.modules[pkg] = mod
-spec.loader.exec_module(mod)
-
-view = mod.search(subquery, host)
-if getattr(view, 'error', ''):
-    print(json.dumps({'status': 'error', 'error': view.error}))
-    sys.exit(0)
-
-rows = []
-for item in getattr(view, 'results', ()):
-    act = getattr(item, 'action', None)
-    kind = getattr(act, 'type', 'noop') if act else 'noop'
-    val = getattr(act, 'value', '') if act else ''
-    push = bool(getattr(act, 'push', False)) if act else False
-    rid = 'plugin:' + plugin_id + ':' + str(item.id)
-    if kind == 'activate':
-        kind = 'plugin_action'
-        val = {'result_id': item.id, 'value': val}
-    elif kind == 'clipboard':
-        kind = 'clip'
-    rows.append({
-        'id': rid,
-        'title': item.title,
-        'subtitle': item.subtitle or '',
-        'icon': item.icon or 'application-x-executable',
-        'glyph': getattr(item, 'glyph', '') or '',
-        'keywords': getattr(item, 'keywords', '') or '',
-        'expression': item.keywords or '' if item.id == 'math' else '',
-        'kind': kind,
-        'value': val,
-        'tag': getattr(item, 'tag', '') or '',
-        'push': push,
-    })
-print(json.dumps({'status': 'ok', 'results': rows}, ensure_ascii=False))
-"#;
-
-    let plugin_dir_str = plugin_dir.to_string_lossy();
-    let stdout = run_python_plugin_script(
-        plugin_id,
-        &plugin_dir,
-        runner,
-        &[plugin_id, &plugin_dir_str, subquery, &settings_json],
-    )?;
-
-    let resp: BackendResponse = serde_json::from_slice(&stdout)
+    let resp: BackendResponse = serde_json::from_str(&line)
         .map_err(|e| format!("Invalid plugin JSON: {}", e))?;
     if resp.status == "error" {
         return Err(resp.error.unwrap_or_else(|| "Plugin error".to_string()));
+    }
+    if let Some(err) = resp.error {
+        if resp.results.is_empty() {
+            return Err(err);
+        }
     }
     let mut mapped: Vec<ResultItem> = resp.results.into_iter().map(map_dto).collect();
     if mapped.len() > 240 {
         mapped.truncate(240);
     }
-    Ok(mapped)
+    Ok(BackendQueryResult {
+        items: mapped,
+        actions: resp.actions,
+        filters: resp.filters,
+        catalog: resp.catalog,
+        nodes: resp.nodes,
+    })
 }
 
 pub fn query_backend_with_dir(
@@ -626,9 +1074,17 @@ pub fn query_backend_with_dir(
     cfg: &KiteConfig,
     files_dir: Option<&str>,
 ) -> Result<Vec<ResultItem>, String> {
+    query_backend_full_with_dir(query, cfg, files_dir).map(|r| r.items)
+}
+
+pub fn query_backend_full_with_dir(
+    query: &str,
+    cfg: &KiteConfig,
+    files_dir: Option<&str>,
+) -> Result<BackendQueryResult, String> {
     let clean = query.trim();
     if clean.is_empty() {
-        return Ok(Vec::new());
+        return Ok(BackendQueryResult::default());
     }
 
     // Handle core-backed modes: clipboard, emoji, windows, files, web, math/calculator + external plugins
@@ -639,14 +1095,34 @@ pub fn query_backend_with_dir(
 
         match p_id {
             "clipboard" => {
-                return crate::native_plugins::query_clipboard(subq);
+                let items = if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+                    crate::native_plugins::query_clipboard(subq)?
+                } else {
+                    crate::clipboard::list_items(subq, &cfg.clipboard)?
+                };
+                return Ok(BackendQueryResult {
+                    items,
+                    ..Default::default()
+                });
             }
             "emoji" => {
-                return Ok(crate::native_plugins::query_emoji(subq));
+                return Ok(BackendQueryResult {
+                    items: crate::native_plugins::query_emoji(subq),
+                    catalog: Some(CatalogSurfaceDto {
+                        layout: Some("emoji_grid".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
             }
             "windows" => {
                 match crate::native_plugins::query_windows(subq) {
-                    Ok(items) => return Ok(items),
+                    Ok(items) => {
+                        return Ok(BackendQueryResult {
+                            items,
+                            ..Default::default()
+                        });
+                    }
                     Err(e) if e == "FALLBACK_PYTHON" => {
                         let res = call_core_json(&serde_json::json!({
                             "kind": "windows",
@@ -663,21 +1139,30 @@ pub fn query_backend_with_dir(
                             })
                             .map(map_dto)
                             .collect();
-                        return Ok(items);
+                        return Ok(BackendQueryResult {
+                            items,
+                            ..Default::default()
+                        });
                     }
                     Err(e) => return Err(e),
                 }
             }
             "files" => {
                 let dir = files_dir.unwrap_or("~");
-                return crate::native_plugins::query_files(subq, dir);
+                return Ok(BackendQueryResult {
+                    items: crate::native_plugins::query_files(subq, dir)?,
+                    ..Default::default()
+                });
             }
             "web" => {
-                return query_web(subq, cfg);
+                return Ok(BackendQueryResult {
+                    items: query_web(subq, cfg)?,
+                    ..Default::default()
+                });
             }
             "math" | "calculator" => {
                 if subq.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(BackendQueryResult::default());
                 }
                 return run_api2_plugin_search("calculator", subq, cfg);
             }
@@ -688,7 +1173,10 @@ pub fn query_backend_with_dir(
     }
 
     if let Some(web_q) = clean.strip_prefix('?') {
-        return query_web(web_q, cfg);
+        return Ok(BackendQueryResult {
+            items: query_web(web_q, cfg)?,
+            ..Default::default()
+        });
     }
 
     // Root calculator & Raycast natural language queries via standalone calculator plugin
@@ -702,12 +1190,25 @@ pub fn query_backend(query: &str, cfg: &KiteConfig) -> Option<Vec<ResultItem>> {
     }
 }
 
-/// Execute `handle_event` for an API-v2 external plugin directly (no main.headless needed).
+/// Execute `handle_event` for an API-v2 external plugin via persistent worker.
 pub fn run_plugin_event(
     plugin_id: &str,
     subquery: &str,
     result_id: &str,
     value: &serde_json::Value,
+    cfg: &KiteConfig,
+) -> Result<PluginEventOutcome, String> {
+    run_plugin_event_full(plugin_id, subquery, result_id, None, value, None, cfg)
+}
+
+/// Execute `handle_event` for an API-v2 external plugin with optional explicit event name & form inputs.
+pub fn run_plugin_event_full(
+    plugin_id: &str,
+    subquery: &str,
+    result_id: &str,
+    event_name: Option<&str>,
+    value: &serde_json::Value,
+    inputs: Option<&serde_json::Value>,
     cfg: &KiteConfig,
 ) -> Result<PluginEventOutcome, String> {
     let Some(plugin_dir) = find_plugin_dir(plugin_id) else {
@@ -727,94 +1228,36 @@ pub fn run_plugin_event(
             is_error: true,
         });
     }
-    let settings_json = serde_json::to_string(&settings_val).unwrap_or_else(|_| "{}".to_string());
 
-    let value_json = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-
-    let script = r#"
-import importlib.util, json, pathlib, sys
-import plugin_api as api
-
-plugin_id, plugin_dir, subquery, result_id, val_raw, settings_raw = sys.argv[1:7]
-settings = json.loads(settings_raw)
-host_cfg = {'plugins': {plugin_id: {'config': settings}}, plugin_id: settings}
-host = api.HostServices(host_cfg, lambda: False, lambda name, args: None)
-
-pkg = 'kite_plugin_' + ''.join(c if c.isalnum() else '_' for c in plugin_id)
-spec = importlib.util.spec_from_file_location(pkg, str(pathlib.Path(plugin_dir) / '__init__.py'), submodule_search_locations=[plugin_dir])
-mod = importlib.util.module_from_spec(spec)
-sys.modules[pkg] = mod
-spec.loader.exec_module(mod)
-
-try:
-    mod.search(subquery, host)
-except Exception:
-    pass
-
-handler = getattr(mod, 'handle_event', None)
-if not callable(handler):
-    print(json.dumps({'type': 'ok'}))
-    sys.exit(0)
-
-val = json.loads(val_raw)
-res = handler(api.Event(result_id, 'activate', {'value': val, 'query': subquery}), host)
-
-if isinstance(res, api.Toast):
-    body = getattr(res, 'message', '') or getattr(res, 'body', '') or ''
-    print(json.dumps({'type': 'toast', 'title': res.title, 'body': body, 'is_error': res.tone == 'error'}))
-elif isinstance(res, api.View):
-    rows = []
-    for item in getattr(res, 'results', ()):
-        act = getattr(item, 'action', None)
-        kind = getattr(act, 'type', 'noop') if act else 'noop'
-        rval = getattr(act, 'value', '') if act else ''
-        if kind == 'activate':
-            kind = 'plugin_action'
-            rval = {'result_id': item.id, 'value': rval}
-        rows.append({
-            'id': 'plugin:' + plugin_id + ':' + str(item.id),
-            'title': item.title,
-            'subtitle': item.subtitle or '',
-            'icon': item.icon or 'application-x-executable',
-            'glyph': getattr(item, 'glyph', '') or '',
-            'keywords': getattr(item, 'keywords', '') or '',
-            'expression': '',
-            'kind': kind,
-            'value': rval,
-            'tag': getattr(item, 'tag', '') or '',
-            'push': bool(getattr(act, 'push', False)) if act else False,
-        })
-    toast_text = None
-    t = getattr(res, 'toast', None)
-    if t is not None:
-        tbody = getattr(t, 'message', '') or getattr(t, 'body', '') or ''
-        toast_text = f"{t.title}: {tbody}".strip(': ') if tbody else t.title
-    print(json.dumps({'type': 'view', 'results': rows, 'error': getattr(res, 'error', '') or None, 'toast': toast_text}))
-else:
-    print(json.dumps({'type': 'ok'}))
-"#;
-
-    let plugin_dir_str = plugin_dir.to_string_lossy();
-    let stdout = run_python_plugin_script(
-        plugin_id,
-        &plugin_dir,
-        script,
-        &[
-            plugin_id,
-            &plugin_dir_str,
-            subquery,
-            result_id,
-            &value_json,
-            &settings_json,
-        ],
-    )?;
+    let mut req = serde_json::json!({
+        "op": "event",
+        "result_id": result_id,
+        "value": value,
+        "query": subquery,
+        "settings": settings_val,
+    });
+    if let Some(ev) = event_name.filter(|s| !s.is_empty()) {
+        req["event"] = serde_json::Value::String(ev.to_string());
+    }
+    if let Some(inp) = inputs {
+        req["inputs"] = inp.clone();
+    }
+    let line = call_api2_worker(plugin_id, &plugin_dir, &req)?;
 
     #[derive(Deserialize)]
     struct RawOutcome {
-        #[serde(rename = "type")]
+        #[serde(rename = "type", default)]
         kind: String,
         #[serde(default)]
         results: Vec<BackendResultDto>,
+        #[serde(default)]
+        actions: Vec<PluginMenuActionDto>,
+        #[serde(default)]
+        filters: Vec<String>,
+        #[serde(default)]
+        catalog: Option<CatalogSurfaceDto>,
+        #[serde(default)]
+        nodes: Vec<serde_json::Value>,
         #[serde(default)]
         error: Option<String>,
         #[serde(default)]
@@ -827,7 +1270,7 @@ else:
         is_error: bool,
     }
 
-    let raw: RawOutcome = serde_json::from_slice(&stdout)
+    let raw: RawOutcome = serde_json::from_str(&line)
         .map_err(|e| format!("Invalid plugin event JSON: {}", e))?;
 
     match raw.kind.as_str() {
@@ -835,6 +1278,10 @@ else:
             results: raw.results.into_iter().map(map_dto).collect(),
             error: raw.error,
             toast: raw.toast,
+            actions: raw.actions,
+            filters: raw.filters,
+            catalog: raw.catalog,
+            nodes: raw.nodes,
         }),
         "toast" => Ok(PluginEventOutcome::Toast {
             title: raw.title,
@@ -860,6 +1307,8 @@ mod tests {
         assert_eq!(items[0].title, "100");
 
         for q in [
+            "1+",
+            "2+3*",
             "100 usd in gbp",
             "3.3 to nearest quarter",
             "5:00 min/km in km/h",
@@ -925,6 +1374,104 @@ mod tests {
         assert_eq!(plugin_howto_path("../etc"), None);
         assert_eq!(load_plugin_howto("../etc"), None);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_catalog_surface_and_polyglot_entrypoint() {
+        let cfg = load_config();
+        let emoji_res = query_backend_full_with_dir("plugin:emoji smile", &cfg, None).unwrap();
+        assert_eq!(
+            emoji_res.catalog.as_ref().and_then(|c| c.layout.as_deref()),
+            Some("emoji_grid")
+        );
+
+        let tmp = std::env::temp_dir().join("kite-polyglot-entrypoint-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("plugin.json"),
+            r#"{"id":"poly-demo","name":"Poly Demo","entrypoint":["sh","plugin.sh"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("plugin.sh"),
+            r#"#!/usr/bin/env sh
+while IFS= read -r line; do
+  printf '%s\n' '{"status":"ok","catalog":{"layout":"strip","card_width":240,"card_height":220,"show_search":false,"selection_style":"fill"},"results":[{"id":"p1","title":"Demo Card","kind":"copy","value":"hello"}]}'
+done
+"#,
+        )
+        .unwrap();
+
+        let ep = resolve_manifest_entrypoint(&tmp);
+        assert_eq!(ep, Some((vec!["sh".to_string(), "plugin.sh".to_string()], WorkerProtocol::Ndjson)));
+
+        let go_manifest_dir = std::env::temp_dir().join("kite-sdk-ep-go-test");
+        let _ = std::fs::remove_dir_all(&go_manifest_dir);
+        std::fs::create_dir_all(&go_manifest_dir).unwrap();
+        std::fs::write(
+            go_manifest_dir.join("plugin.json"),
+            r#"{"id":"go-ep-demo","name":"Go EP","sdk":"go","api_version":2}"#,
+        )
+        .unwrap();
+        let go_ep = resolve_manifest_entrypoint(&go_manifest_dir).unwrap();
+        assert_eq!(
+            go_ep.0,
+            vec![crate::catalog::managed_bin_root().join("go-ep-demo").to_string_lossy().to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&go_manifest_dir);
+
+        let req = serde_json::json!({"op":"search","query":"","settings":{}});
+        let raw = call_api2_worker("poly-demo-test", &tmp, &req).unwrap();
+        let resp: BackendResponse = serde_json::from_str(&raw).unwrap();
+        assert_eq!(resp.status, "ok");
+        assert_eq!(resp.results.len(), 1);
+        let cat = resp.catalog.expect("catalog surface should be present");
+        assert_eq!(cat.layout.as_deref(), Some("strip"));
+        assert_eq!(cat.card_width, Some(240));
+        assert_eq!(cat.card_height, Some(220));
+        assert_eq!(cat.show_search, Some(false));
+        assert_eq!(cat.selection_style.as_deref(), Some("fill"));
+
+        // Also test JSON-RPC "command" plugin (e.g. examples/node-tool style)
+        let rpc_dir = std::env::temp_dir().join("kite-polyglot-jsonrpc-test");
+        let _ = std::fs::remove_dir_all(&rpc_dir);
+        std::fs::create_dir_all(&rpc_dir).unwrap();
+        std::fs::write(
+            rpc_dir.join("plugin.json"),
+            r#"{"id":"rpc-demo","name":"RPC Demo","command":["python3","rpc.py"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            rpc_dir.join("rpc.py"),
+            r#"import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    meth = m.get('method')
+    if meth == 'initialize':
+        res = {'api_version': 2, 'wire_version': 1, 'plugin_id': 'rpc-demo'}
+    elif meth == 'search':
+        res = {'kind': 'view', 'data': {'results': [{'id': 'g1', 'title': 'Hi', 'action': {'type': 'activate', 'value': 'open'}, 'preview': {'type': 'markdown', 'id': 'p', 'props': {'text': '# Hi'}}}], 'catalog': {'layout': 'list_detail'}}}
+    else:
+        res = {'kind': 'view', 'data': {'nodes': [{'type': 'form', 'id': 'f1', 'props': {'title': 'Greet'}, 'children': [{'type': 'text_input', 'id': 'n', 'props': {'placeholder': 'Name'}}]}]}}
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': res}) + '\n')
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let rpc_raw = call_api2_worker("rpc-demo-test", &rpc_dir, &serde_json::json!({"op": "search", "query": "", "settings": {}})).unwrap();
+        let rpc_resp: BackendResponse = serde_json::from_str(&rpc_raw).unwrap();
+        assert_eq!(rpc_resp.catalog.as_ref().and_then(|c| c.layout.as_deref()), Some("list_detail"));
+        assert!(rpc_resp.results[0].preview.is_some());
+
+        let ev_raw = call_api2_worker("rpc-demo-test", &rpc_dir, &serde_json::json!({"op": "event", "result_id": "g1", "event": "activate", "value": "open", "query": "", "settings": {}})).unwrap();
+        let ev_val: serde_json::Value = serde_json::from_str(&ev_raw).unwrap();
+        assert_eq!(ev_val["type"], "view");
+        assert_eq!(ev_val["nodes"][0]["type"], "form");
+
+        let _ = std::fs::remove_dir_all(&rpc_dir);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

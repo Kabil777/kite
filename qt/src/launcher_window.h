@@ -10,6 +10,7 @@
 #include "kite_theme.h"
 #include "markdown_view.h"
 #include "marketplace_panel.h"
+#include "node_view.h"
 #include "result_delegate.h"
 #include "result_model.h"
 #include "search_bar.h"
@@ -21,6 +22,14 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QWidget>
+
+class KiteListView : public QListView {
+public:
+    using QListView::QListView;
+    void setViewMargins(int left, int top, int right, int bottom) {
+        setViewportMargins(left, top, right, bottom);
+    }
+};
 
 class LauncherWindow : public QWidget {
     Q_OBJECT
@@ -34,6 +43,7 @@ public:
     void openTestActionMenu();
     void openTestMarketplaceDetail(const QString &pluginId);
     void openTestClipFilter();
+    void openTestHowto(const QString &pluginId);
     int runSelfTest();
 
 protected:
@@ -59,19 +69,31 @@ private:
     void ensureStagePage();
     void ensureMarketplacePanel();
     void ensureMarkdownView();
+    void ensureNodeView();
     void ensureActionPalette();
+    void showNodeStage(const QJsonArray &nodes, const QString &placeholder);
+    void dispatchPluginNodeEvent(
+        const QString &pluginId,
+        const QString &nodeId,
+        const QString &eventName,
+        const QJsonValue &value,
+        const QJsonObject &inputs);
     void ensureFilterMenu();
     void ensureToastLabel();
     void toggleFilterMenu(bool forceOpen = false);
     void applyThemeToAll(const KiteTheme &next);
     void refreshRootList(const QString &query);
-    void setListViewMode(QListView *view, ResultDelegate *del, ViewMode mode);
+    void setListViewMode(QListView *view, ResultDelegate *del, const KiteSurfaceConfig &surface, int itemCount = 0);
+    void applyStageSurface(const KiteSurfaceConfig &surface);
+    void presentResults(const QVector<KiteResultItem> &items, const KiteSurfaceConfig &surface, const QString &emptyHint);
     void presentResults(const QVector<KiteResultItem> &items, ViewMode mode, const QString &emptyHint);
     void pushStage(const QString &pluginId, const QString &initialQuery, const QString &filesDir);
     void popStage();
     void runQueryForStage(const QString &pluginId, const QString &query, const QString &filesDir);
     void scheduleClipboardPreview();
     void applyClipboardFilter(int idx);
+    void triggerClipboardAction(const QString &actionId);
+    void applyPluginFilter(int idx);
     void activateItem(const KiteResultItem &item);
     void reloadMarketplace(const QString &reopenDetailId = QString());
     void moveSelection(int delta);
@@ -121,6 +143,9 @@ private:
     // Page 3: HOWTO markdown viewer
     MarkdownView *m_markdownView = nullptr;
 
+    // Page 4: Declarative plugin NodeView
+    NodeView *m_nodeView = nullptr;
+
     FooterBar *m_footerBar = nullptr;
     ActionPalette *m_actionPalette = nullptr;
     FilterMenu *m_filterMenu = nullptr;
@@ -131,7 +156,6 @@ private:
     QJsonArray m_marketplaceCache;
     QString m_rootQuery;
     QString m_howtoOpenPid;
-    bool m_howtoPendingG = false;
     QString m_inputMode = QStringLiteral("insert");
     bool m_suppressTextChange = false;
     bool m_exOverlayActive = false;

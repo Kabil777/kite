@@ -1,0 +1,10 @@
+[package]
+name = "kite-plugin"
+version = "0.2.0"
+edition = "2021"
+description = "Official Rust SDK for KITE launcher plugins (NDJSON API v2)"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

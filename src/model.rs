@@ -24,6 +24,10 @@ pub struct ResultItem {
     pub is_favorite: bool,
     #[serde(default)]
     pub is_header: bool,
+    #[serde(default)]
+    pub push: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<serde_json::Value>,
 }
 
 impl ResultItem {
@@ -41,6 +45,8 @@ impl ResultItem {
             action_value: String::new(),
             is_favorite: false,
             is_header: true,
+            push: false,
+            preview: None,
         }
     }
 }

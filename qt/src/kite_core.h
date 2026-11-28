@@ -40,6 +40,13 @@ char *kite_run_plugin_event_json(
     const char *subquery,
     const char *result_id,
     const char *value_json);
+char *kite_run_plugin_node_event_json(
+    const char *cfg_json,
+    const char *plugin_id,
+    const char *subquery,
+    const char *node_id,
+    const char *event_name,
+    const char *payload_json);
 char *kite_run_core_action(const char *kind, const char *value);
 
 bool kite_clip_preview(
@@ -48,6 +55,9 @@ bool kite_clip_preview(
     uint8_t **out_bytes,
     size_t *out_len,
     size_t *out_cap);
+int32_t kite_clip_toggle_pin(const char *clip_id);
+bool kite_clip_delete(const char *clip_id);
+int32_t kite_clip_clear(bool include_pinned);
 
 void kite_clipboard_copy_text(const char *text);
 char *kite_clipboard_read_text(void);

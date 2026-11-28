@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::thread;
-#[cfg(feature = "gtk-ui")]
-use std::time::Duration;
 
 pub struct ConfigWatcher {
     dirty: Arc<AtomicBool>,
@@ -61,29 +59,8 @@ impl ConfigWatcher {
     }
 }
 
-#[cfg(feature = "gtk-ui")]
-pub fn start_config_watcher<F>(on_reload: F) -> Option<ConfigWatcher>
-where
-    F: Fn() + 'static,
-{
-    let watcher = ConfigWatcher::spawn()?;
-    let dirty = Arc::clone(&watcher.dirty);
-
-    // Main thread periodic poll to check atomic flag
-    gtk4::glib::timeout_add_local(Duration::from_millis(200), move || {
-        if dirty.swap(false, Ordering::SeqCst) {
-            on_reload();
-        }
-        gtk4::glib::ControlFlow::Continue
-    });
-
-    Some(watcher)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn test_watcher_creation() {
         // Can be instantiated in tests

@@ -65,8 +65,12 @@ pub extern "C" fn kite_bytes_free(ptr: *mut u8, len: usize, cap: usize) {
 
 #[no_mangle]
 pub extern "C" fn kite_core_new() -> *mut KiteCore {
+    let _ = config::ensure_default_config_file();
     let cfg = config::load_config();
     config::sync_pinentry_config(&cfg);
+    if std::env::var_os("KITE_NO_AUTO_WATCH").is_none() {
+        crate::clipboard::ensure_watcher_running(&cfg.clipboard);
+    }
     let loaded_favs = favorites::load_favorites();
     let favorites = if loaded_favs.is_empty() {
         cfg.favorites.clone()
@@ -296,8 +300,18 @@ pub unsafe extern "C" fn kite_query_backend_json(
     let q = from_c_str(query);
     let fdir = from_c_str(files_dir);
     let fdir_opt = if fdir.is_empty() { None } else { Some(fdir) };
-    match backend::query_backend_with_dir(q, &cfg, fdir_opt) {
-        Ok(items) => to_c_string(json!({ "ok": true, "items": items }).to_string()),
+    match backend::query_backend_full_with_dir(q, &cfg, fdir_opt) {
+        Ok(res) => to_c_string(
+            json!({
+                "ok": true,
+                "items": res.items,
+                "actions": res.actions,
+                "filters": res.filters,
+                "catalog": res.catalog,
+                "nodes": res.nodes,
+            })
+            .to_string(),
+        ),
         Err(e) => err_to_json(e),
     }
 }
@@ -317,6 +331,30 @@ pub unsafe extern "C" fn kite_run_plugin_event_json(
     let val: serde_json::Value =
         serde_json::from_str(from_c_str(value_json)).unwrap_or(serde_json::Value::Null);
     match backend::run_plugin_event(pid, subq, rid, &val, &cfg) {
+        Ok(outcome) => to_c_string(json!({ "ok": true, "outcome": outcome }).to_string()),
+        Err(e) => err_to_json(e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_run_plugin_node_event_json(
+    cfg_json: *const c_char,
+    plugin_id: *const c_char,
+    subquery: *const c_char,
+    node_id: *const c_char,
+    event_name: *const c_char,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    let cfg: KiteConfig = serde_json::from_str(from_c_str(cfg_json)).unwrap_or_default();
+    let pid = from_c_str(plugin_id);
+    let subq = from_c_str(subquery);
+    let nid = from_c_str(node_id);
+    let ev = from_c_str(event_name);
+    let payload: serde_json::Value =
+        serde_json::from_str(from_c_str(payload_json)).unwrap_or_else(|_| json!({}));
+    let value = payload.get("value").cloned().unwrap_or(serde_json::Value::Null);
+    let inputs = payload.get("inputs").cloned();
+    match backend::run_plugin_event_full(pid, subq, nid, Some(ev), &value, inputs.as_ref(), &cfg) {
         Ok(outcome) => to_c_string(json!({ "ok": true, "outcome": outcome }).to_string()),
         Err(e) => err_to_json(e),
     }
@@ -353,7 +391,13 @@ pub unsafe extern "C" fn kite_clip_preview(
     if !out_cap.is_null() {
         *out_cap = 0;
     }
-    match native_plugins::query_clip_preview(from_c_str(clip_id)) {
+    let cfg = config::load_config();
+    let preview_res = if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+        native_plugins::query_clip_preview(from_c_str(clip_id))
+    } else {
+        crate::clipboard::preview_item(from_c_str(clip_id))
+    };
+    match preview_res {
         Ok(prev) => {
             let meta = json!({
                 "ok": true,
@@ -382,6 +426,40 @@ pub unsafe extern "C" fn kite_clip_preview(
             }
             false
         }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_clip_toggle_pin(clip_id: *const c_char) -> i32 {
+    let cfg = config::load_config();
+    if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+        return -1;
+    }
+    match crate::clipboard::toggle_pin(from_c_str(clip_id)) {
+        Ok(true) => 1,
+        Ok(false) => 0,
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_clip_delete(clip_id: *const c_char) -> bool {
+    let cfg = config::load_config();
+    if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+        return false;
+    }
+    crate::clipboard::delete_item(from_c_str(clip_id)).is_ok()
+}
+
+#[no_mangle]
+pub extern "C" fn kite_clip_clear(include_pinned: bool) -> i32 {
+    let cfg = config::load_config();
+    if cfg.clipboard.backend.eq_ignore_ascii_case("cliphist") {
+        return -1;
+    }
+    match crate::clipboard::clear_history(include_pinned) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
     }
 }
 
@@ -661,6 +739,8 @@ pub unsafe extern "C" fn kite_core_ex_commands_json(
                 action_value: cmd.to_string(),
                 is_favorite: false,
                 is_header: false,
+                push: false,
+                preview: None,
             });
         }
     }
@@ -699,6 +779,8 @@ pub unsafe extern "C" fn kite_core_ex_commands_json(
                 action_value: slug,
                 is_favorite: false,
                 is_header: false,
+                push: false,
+                preview: None,
             });
         }
     }

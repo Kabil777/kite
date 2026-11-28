@@ -114,7 +114,9 @@ bool KiteLineEdit::event(QEvent *ev)
 {
     if (ev->type() == QEvent::ShortcutOverride && m_keyInterceptor) {
         auto *ke = static_cast<QKeyEvent *>(ev);
-        if (ke->key() == Qt::Key_Escape || ke->modifiers().testFlag(Qt::ControlModifier)) {
+        if (ke->key() == Qt::Key_Escape
+            || ke->modifiers().testFlag(Qt::ControlModifier)
+            || ke->modifiers().testFlag(Qt::AltModifier)) {
             ke->accept();
             return true;
         }
@@ -399,11 +401,16 @@ SearchBar::SearchBar(const KiteTheme &theme, QWidget *parent)
     layout->addWidget(m_filterBtn, 0, Qt::AlignVCenter);
 
     m_animTimer = new QTimer(this);
+    m_animTimer->setTimerType(Qt::PreciseTimer);
     m_animTimer->setInterval(16);
     connect(m_animTimer, &QTimer::timeout, this, [this]() {
-        m_progressPhase += 0.032;
-        if (m_progressPhase > 1.35) m_progressPhase = -0.35;
-        update();
+        const qint64 elapsed = m_animClock.elapsed();
+        if (elapsed < 45) return;
+        const double cycleMs = 950.0;
+        const double t = std::fmod(double(elapsed - 45) / cycleMs, 1.0);
+        // Smooth ease-in-out glide across the track
+        m_progressPhase = 0.5 - 0.5 * std::cos(t * 3.14159265358979323846);
+        update(0, height() - 4, width(), 4);
     });
 
     applyTheme(theme);
@@ -458,9 +465,9 @@ void SearchBar::setPlaceholder(const QString &text)
 
 void SearchBar::setFilterVisible(bool visible, int index)
 {
-    static const char *labels[] = {"All Types", "Text Only", "Images Only", "File Paths", "Links Only", "Colors Only"};
+    static const char *labels[] = {"All Types", "Text Only", "Images Only", "File Paths", "Links Only", "Colors Only", "Pinned Only"};
     if (visible) {
-        const int clamped = std::clamp(index, 0, 5);
+        const int clamped = std::clamp(index, 0, 6);
         setFilterLabel(QString::fromLatin1(labels[clamped]));
     }
     m_filterBtn->setVisible(visible);
@@ -491,12 +498,13 @@ void SearchBar::setLoading(bool loading)
     if (m_loading == loading) return;
     m_loading = loading;
     if (loading) {
-        m_progressPhase = -0.25;
+        m_progressPhase = 0.0;
+        m_animClock.restart();
         m_animTimer->start();
     } else {
         m_animTimer->stop();
     }
-    update();
+    update(0, height() - 4, width(), 4);
 }
 
 int SearchBar::cursorPosition() const
@@ -556,9 +564,19 @@ void SearchBar::paintEvent(QPaintEvent *ev)
     QPainter p(this);
     p.fillRect(2, height() - 1, std::max(0, width() - 4), 1, KiteTheme::withAlpha(m_theme.text, 0.12));
 
-    if (m_loading) {
-        const int barW = 140;
-        const int x = std::max(2, int(m_progressPhase * width()));
-        p.fillRect(x, height() - 2, std::min(barW, std::max(0, width() - 2 - x)), 2, m_theme.accent);
+    if (m_loading && m_animClock.elapsed() >= 45) {
+        const int trackW = std::max(0, width() - 4);
+        const int barW = std::clamp(trackW / 4, 84, 160);
+        const int rawLeft = 2 + int(std::round(m_progressPhase * (trackW + barW))) - barW;
+        const int rawRight = rawLeft + barW;
+        const int drawLeft = std::max(2, rawLeft);
+        const int drawRight = std::min(width() - 2, rawRight);
+        const int drawW = drawRight - drawLeft;
+        if (drawW > 0) {
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_theme.accent);
+            p.drawRoundedRect(QRectF(drawLeft, height() - 2.5, drawW, 2.5), 1.25, 1.25);
+        }
     }
 }

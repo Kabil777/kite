@@ -23,33 +23,43 @@ QPixmap ThumbnailCache::getOrRequest(const QString &path, int targetW, int targe
     if (path.isEmpty()) {
         return {};
     }
-    auto it = m_cache.constFind(path);
+    const int reqW = std::max(targetW * 2, 320);
+    const int reqH = std::max(targetH * 2, 200);
+    const QString key = QStringLiteral("%1@%2x%3").arg(path).arg(reqW).arg(reqH);
+    auto it = m_cache.constFind(key);
     if (it != m_cache.constEnd()) {
         return *it;
     }
-    if (m_pending.contains(path)) {
+    if (m_pending.contains(key)) {
         return {};
     }
-    m_pending.insert(path);
+    m_pending.insert(key);
 
     const quint64 gen = m_generation;
     QPointer<ThumbnailCache> self(this);
-    QThreadPool::globalInstance()->start([self, path, targetW, targetH, gen]() {
+    QThreadPool::globalInstance()->start([self, path, key, reqW, reqH, gen]() {
         QImageReader reader(path);
         reader.setAutoTransform(true);
         const QSize orig = reader.size();
-        if (orig.isValid() && targetW > 0 && targetH > 0) {
-            QSize scaled = orig.scaled(targetW, targetH, Qt::KeepAspectRatioByExpanding);
-            reader.setScaledSize(scaled);
+        const int decodeW = reqW * 2;
+        const int decodeH = reqH * 2;
+        if (orig.isValid() && orig.width() > decodeW && orig.height() > decodeH) {
+            reader.setScaledSize(orig.scaled(decodeW, decodeH, Qt::KeepAspectRatioByExpanding));
         }
         QImage img = reader.read();
+        if (!img.isNull() && (img.width() > reqW || img.height() > reqH)) {
+            QSize finalSz = img.size().scaled(reqW, reqH, Qt::KeepAspectRatio);
+            if (finalSz.width() < img.width() && finalSz.height() < img.height()) {
+                img = img.scaled(finalSz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            }
+        }
         QMetaObject::invokeMethod(
             self,
-            [self, path, img = std::move(img), gen]() mutable {
+            [self, path, key, img = std::move(img), gen]() mutable {
                 if (!self || self->m_generation != gen) return;
-                self->m_pending.remove(path);
+                self->m_pending.remove(key);
                 if (!img.isNull()) {
-                    self->m_cache.insert(path, QPixmap::fromImage(std::move(img)));
+                    self->m_cache.insert(key, QPixmap::fromImage(std::move(img)));
                     emit self->thumbnailReady(path);
                 }
             },

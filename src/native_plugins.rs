@@ -91,6 +91,8 @@ pub fn query_emoji(subquery: &str) -> Vec<ResultItem> {
             action_value: e.glyph.clone(),
             is_favorite: false,
             is_header: false,
+            push: false,
+            preview: None,
         })
         .collect()
 }
@@ -162,6 +164,8 @@ pub fn query_files(subquery: &str, dir_arg: &str) -> Result<Vec<ResultItem>, Str
             action_value: full,
             is_favorite: false,
             is_header: false,
+            push: false,
+            preview: None,
         })
         .collect())
 }
@@ -330,6 +334,8 @@ pub fn query_clipboard(subquery: &str) -> Result<Vec<ResultItem>, String> {
             action_value: identifier.to_string(),
             is_favorite: false,
             is_header: false,
+            push: false,
+            preview: None,
         });
         if results.len() >= MAX_VIEW_ROWS {
             break;
@@ -364,7 +370,7 @@ fn decode_cliphist_bytes(clip_id: &str) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-fn sniff_image_mime(data: &[u8]) -> Option<&'static str> {
+pub fn sniff_image_mime(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if data.starts_with(b"\xff\xd8\xff") {
@@ -540,6 +546,8 @@ fn make_window_item(
         action_value: target,
         is_favorite: false,
         is_header: false,
+        push: false,
+        preview: None,
     }
 }
 

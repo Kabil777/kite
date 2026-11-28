@@ -22,8 +22,60 @@
 
 enum class ViewMode {
     List,
+    ListDetail,
     EmojiGrid,
     GalleryGrid,
+    GalleryStrip,
+};
+
+struct KiteSurfaceConfig {
+    ViewMode viewMode = ViewMode::List;
+    int columns = 0;
+    int cardWidth = 0;
+    int cardHeight = 0;
+    int spacing = -1;
+    bool showSearch = true;
+    bool showFooter = true;
+    QString selectionStyle;
+    QString placeholder;
+    QString emptyHint;
+
+    bool isGrid() const {
+        return viewMode == ViewMode::EmojiGrid
+            || viewMode == ViewMode::GalleryGrid
+            || viewMode == ViewMode::GalleryStrip;
+    }
+
+    static KiteSurfaceConfig fromJson(const QJsonObject &o)
+    {
+        KiteSurfaceConfig cfg;
+        const QString lay = o.value(QStringLiteral("layout")).toString();
+        if (lay == QLatin1String("emoji_grid")) cfg.viewMode = ViewMode::EmojiGrid;
+        else if (lay == QLatin1String("grid")) cfg.viewMode = ViewMode::GalleryGrid;
+        else if (lay == QLatin1String("strip")) cfg.viewMode = ViewMode::GalleryStrip;
+        else if (lay == QLatin1String("list_detail")) cfg.viewMode = ViewMode::ListDetail;
+        else cfg.viewMode = ViewMode::List;
+
+        cfg.columns = std::max(0, o.value(QStringLiteral("columns")).toInt(0));
+        cfg.cardWidth = std::max(0, o.value(QStringLiteral("card_width")).toInt(0));
+        cfg.cardHeight = std::max(0, o.value(QStringLiteral("card_height")).toInt(0));
+        if (o.contains(QStringLiteral("spacing")) && !o.value(QStringLiteral("spacing")).isNull()) {
+            cfg.spacing = std::clamp(o.value(QStringLiteral("spacing")).toInt(-1), 0, 128);
+        }
+
+        if (o.contains(QStringLiteral("show_search")) && o.value(QStringLiteral("show_search")).isBool()) {
+            cfg.showSearch = o.value(QStringLiteral("show_search")).toBool(true);
+        }
+        if (o.contains(QStringLiteral("show_footer")) && o.value(QStringLiteral("show_footer")).isBool()) {
+            cfg.showFooter = o.value(QStringLiteral("show_footer")).toBool(true);
+        }
+        cfg.selectionStyle = o.value(QStringLiteral("selection_style")).toString();
+        cfg.placeholder = o.value(QStringLiteral("placeholder")).toString();
+        cfg.emptyHint = o.value(QStringLiteral("empty")).toString();
+        return cfg;
+    }
+
+    bool operator==(const KiteSurfaceConfig &other) const = default;
 };
 
 struct KiteResultItem {
@@ -39,6 +91,8 @@ struct KiteResultItem {
     QString actionValue;
     bool isFavorite = false;
     bool isHeader = false;
+    bool push = false;
+    QJsonObject preview;
 
     static KiteResultItem fromJson(const QJsonObject &o)
     {
@@ -55,6 +109,10 @@ struct KiteResultItem {
         it.actionValue = o.value(QStringLiteral("action_value")).toString();
         it.isFavorite = o.value(QStringLiteral("is_favorite")).toBool(false);
         it.isHeader = o.value(QStringLiteral("is_header")).toBool(false);
+        it.push = o.value(QStringLiteral("push")).toBool(false);
+        if (o.value(QStringLiteral("preview")).isObject()) {
+            it.preview = o.value(QStringLiteral("preview")).toObject();
+        }
         return it;
     }
 
@@ -73,6 +131,10 @@ struct KiteResultItem {
         o.insert(QStringLiteral("action_value"), actionValue);
         o.insert(QStringLiteral("is_favorite"), isFavorite);
         o.insert(QStringLiteral("is_header"), isHeader);
+        o.insert(QStringLiteral("push"), push);
+        if (!preview.isEmpty()) {
+            o.insert(QStringLiteral("preview"), preview);
+        }
         return o;
     }
 
@@ -109,16 +171,58 @@ struct KiteActionEntry {
     }
 };
 
+struct KitePluginMenuAction {
+    QString id;
+    QString title;
+    QString glyph;
+    QString shortcut;
+    QString actionType;
+    QString actionValue;
+    bool push = false;
+
+    static QVector<KitePluginMenuAction> listFromJsonArray(const QJsonArray &arr)
+    {
+        QVector<KitePluginMenuAction> out;
+        out.reserve(arr.size());
+        for (const auto &v : arr) {
+            if (!v.isObject()) continue;
+            const auto o = v.toObject();
+            KitePluginMenuAction ma;
+            ma.id = o.value(QStringLiteral("id")).toString();
+            ma.title = o.value(QStringLiteral("title")).toString();
+            ma.glyph = o.value(QStringLiteral("glyph")).toString();
+            ma.shortcut = o.value(QStringLiteral("shortcut")).toString();
+            ma.actionType = o.value(QStringLiteral("action_type")).toString();
+            ma.push = o.value(QStringLiteral("push")).toBool(false);
+            const auto av = o.value(QStringLiteral("action_value"));
+            if (av.isString()) {
+                ma.actionValue = av.toString();
+            } else if (av.isObject()) {
+                ma.actionValue = QString::fromUtf8(QJsonDocument(av.toObject()).toJson(QJsonDocument::Compact));
+            } else if (av.isArray()) {
+                ma.actionValue = QString::fromUtf8(QJsonDocument(av.toArray()).toJson(QJsonDocument::Compact));
+            }
+            out.append(std::move(ma));
+        }
+        return out;
+    }
+};
+
 struct KiteStage {
     QString pluginId;
     QString placeholder;
     QString query;
     QString filesDir;
-    ViewMode viewMode = ViewMode::List;
+    KiteSurfaceConfig surface;
     QVector<KiteResultItem> items;
+    QJsonArray nodes;
     QVector<KiteResultItem> clipAllItems;
     int clipFilterIdx = 0;
     int selectedRow = -1;
+    QVector<KitePluginMenuAction> pluginActions;
+    QStringList pluginFilters;
+    int pluginFilterIdx = 0;
+    bool staticSubStage = false;
 };
 
 namespace KiteUiUtil {
