@@ -204,6 +204,39 @@ func ServeIO(r io.Reader, w io.Writer, onSearch func(string, Host) View, onEvent
 		_, _ = w.Write(append(b, '\n'))
 	}
 
+	viewPayload := func(topKey, topVal string, v View) map[string]any {
+		if v.Results == nil {
+			v.Results = []Result{}
+		}
+		filters := v.Filters
+		if len(filters) == 0 && v.Catalog != nil {
+			filters = v.Catalog.Filters
+		}
+		m := map[string]any{
+			topKey:    topVal,
+			"results": v.Results,
+		}
+		if len(v.Nodes) > 0 {
+			m["nodes"] = v.Nodes
+		}
+		if len(v.Actions) > 0 {
+			m["actions"] = v.Actions
+		}
+		if len(filters) > 0 {
+			m["filters"] = filters
+		}
+		if v.Catalog != nil {
+			m["catalog"] = v.Catalog
+		}
+		if v.Error != nil {
+			m["error"] = v.Error
+		}
+		if v.Toast != nil {
+			m["toast"] = v.Toast
+		}
+		return m
+	}
+
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -237,17 +270,7 @@ func ServeIO(r io.Reader, w io.Writer, onSearch func(string, Host) View, onEvent
 				if out.View != nil {
 					v = *out.View
 				}
-				if v.Results == nil {
-					v.Results = []Result{}
-				}
-				filters := v.Filters
-				if len(filters) == 0 && v.Catalog != nil {
-					filters = v.Catalog.Filters
-				}
-				writeObj(map[string]any{
-					"type": "view", "results": v.Results, "nodes": v.Nodes, "actions": v.Actions,
-					"filters": filters, "catalog": v.Catalog, "error": v.Error, "toast": v.Toast,
-				})
+				writeObj(viewPayload("type", "view", v))
 			default:
 				writeObj(map[string]any{"type": "ok"})
 			}
@@ -258,17 +281,7 @@ func ServeIO(r io.Reader, w io.Writer, onSearch func(string, Host) View, onEvent
 		if onSearch != nil {
 			v = onSearch(req.Query, host)
 		}
-		if v.Results == nil {
-			v.Results = []Result{}
-		}
-		filters := v.Filters
-		if len(filters) == 0 && v.Catalog != nil {
-			filters = v.Catalog.Filters
-		}
-		writeObj(map[string]any{
-			"status": "ok", "results": v.Results, "nodes": v.Nodes, "actions": v.Actions,
-			"filters": filters, "catalog": v.Catalog, "error": v.Error, "toast": v.Toast,
-		})
+		writeObj(viewPayload("status", "ok", v))
 	}
 	return scanner.Err()
 }

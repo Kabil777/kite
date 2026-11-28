@@ -7,27 +7,62 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn null_default_icon<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_icon))
+}
+
+fn null_default_kind<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_kind))
+}
+
+fn null_default_status<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "ok".to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendResultDto {
     pub id: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub subtitle: String,
-    #[serde(default = "default_icon")]
+    #[serde(default = "default_icon", deserialize_with = "null_default_icon")]
     pub icon: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub glyph: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub keywords: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub expression: String,
-    #[serde(default = "default_kind")]
+    #[serde(default = "default_kind", deserialize_with = "null_default_kind")]
     pub kind: String,
     #[serde(default)]
     pub value: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tag: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub push: bool,
     #[serde(default)]
     pub preview: Option<serde_json::Value>,
@@ -44,14 +79,14 @@ fn default_kind() -> String {
 pub struct PluginMenuActionDto {
     pub id: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub glyph: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub shortcut: String,
     pub action_type: String,
     #[serde(default)]
     pub action_value: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub push: bool,
 }
 
@@ -94,23 +129,28 @@ pub struct BackendQueryResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackendResponse {
+    #[serde(default = "default_status_ok", deserialize_with = "null_default_status")]
     pub status: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, deserialize_with = "null_as_default")]
     pub response_type: String,
     #[serde(default)]
     pub plugin_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub results: Vec<BackendResultDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub actions: Vec<PluginMenuActionDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub filters: Vec<String>,
     #[serde(default)]
     pub catalog: Option<CatalogSurfaceDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub nodes: Vec<serde_json::Value>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+fn default_status_ok() -> String {
+    "ok".to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,7 +177,7 @@ pub enum PluginEventOutcome {
 
 #[derive(Debug, Deserialize)]
 struct CoreOutput {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     results: Vec<BackendResultDto>,
     #[serde(default)]
     error: Option<String>,
@@ -1246,27 +1286,27 @@ pub fn run_plugin_event_full(
 
     #[derive(Deserialize)]
     struct RawOutcome {
-        #[serde(rename = "type", default)]
+        #[serde(rename = "type", default, deserialize_with = "null_as_default")]
         kind: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         results: Vec<BackendResultDto>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         actions: Vec<PluginMenuActionDto>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         filters: Vec<String>,
         #[serde(default)]
         catalog: Option<CatalogSurfaceDto>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         nodes: Vec<serde_json::Value>,
         #[serde(default)]
         error: Option<String>,
         #[serde(default)]
         toast: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         title: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         body: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_default")]
         is_error: bool,
     }
 
@@ -1470,6 +1510,14 @@ for line in sys.stdin:
         let ev_val: serde_json::Value = serde_json::from_str(&ev_raw).unwrap();
         assert_eq!(ev_val["type"], "view");
         assert_eq!(ev_val["nodes"][0]["type"], "form");
+
+        // Regression test: SDKs (e.g. Go nil slices) emitting null for array/string fields
+        let null_payload = r#"{"status":"ok","results":[{"id":"r1","title":"OK","subtitle":null,"glyph":null,"kind":null,"tag":null}],"actions":null,"filters":null,"nodes":null,"error":null,"toast":null}"#;
+        let parsed: BackendResponse = serde_json::from_str(null_payload).unwrap();
+        assert_eq!(parsed.results.len(), 1);
+        assert!(parsed.actions.is_empty());
+        assert!(parsed.filters.is_empty());
+        assert!(parsed.nodes.is_empty());
 
         let _ = std::fs::remove_dir_all(&rpc_dir);
         let _ = std::fs::remove_dir_all(&tmp);
