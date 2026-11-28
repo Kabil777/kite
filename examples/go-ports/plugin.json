@@ -1,0 +1,9 @@
+{
+  "id": "go-ports",
+  "name": "Listening Ports",
+  "version": "0.2.0",
+  "sdk": "go",
+  "description": "Inspect open TCP/UDP sockets, owning PIDs, and copy host:port (built with KITE Go SDK).",
+  "api_version": 2,
+  "glyph": "\uf6ff"
+}

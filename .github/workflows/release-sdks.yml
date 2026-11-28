@@ -1,0 +1,105 @@
+name: Release KITE Plugin SDKs
+
+on:
+  push:
+    tags:
+      - 'sdk-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SDK release version (without leading v, e.g. 0.2.0)'
+        required: false
+        default: '0.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  test-sdks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
+
+      - name: Validate contract JSON schema & Rust/Go/Zig SDK unit tests
+        run: |
+          python3 -m json.tool docs/kite-plugin-v2.schema.json > /dev/null
+          cargo test --manifest-path sdk/rust/Cargo.toml
+          (cd sdk/go && go test -v ./...)
+          (cd sdk/zig && zig build test)
+          ruby -c sdk/ruby/kite_plugin.rb
+          node --check sdk/node/index.mjs
+
+      - name: Run cross-language SDK conformance suite & Go plugin example build
+        run: |
+          python3 tests/sdk_conformance.py
+          (cd examples/go-ports && go build -o /tmp/go-ports .)
+
+  release-sdks:
+    needs: test-sdks
+    if: startsWith(github.ref, 'refs/tags/sdk-v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/sdk-v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/sdk-v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package SDK tarballs
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p dist/stage-python
+          for lang in rust go node zig ruby; do
+            tar --exclude=target --exclude=.git --exclude=node_modules --exclude=.zig-cache --exclude=zig-out \
+              -czf "dist/kite-sdk-${lang}-${VER}.tar.gz" -C sdk "${lang}"
+            cp "dist/kite-sdk-${lang}-${VER}.tar.gz" "dist/kite-sdk-${lang}.tar.gz"
+          done
+          cp docs/kite-plugin-v2.schema.json dist/kite-plugin-v2.schema.json
+          if [[ -f ../kite_plugins/plugin_api.py ]]; then
+            cp ../kite_plugins/plugin_api.py dist/stage-python/
+          fi
+          cp docs/kite-plugin-v2.schema.json dist/stage-python/
+          tar -czf "dist/kite-sdk-python-${VER}.tar.gz" -C dist stage-python
+          cp "dist/kite-sdk-python-${VER}.tar.gz" "dist/kite-sdk-python.tar.gz"
+          rm -rf dist/stage-python
+          (cd dist && sha256sum kite-sdk-* kite-plugin-v2.schema.json > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload SDK release artifacts
+        if: startsWith(github.ref, 'refs/tags/sdk-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/kite-sdk-*.tar.gz
+            dist/kite-plugin-v2.schema.json
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

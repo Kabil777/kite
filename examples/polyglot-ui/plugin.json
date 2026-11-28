@@ -1,0 +1,8 @@
+{
+  "id": "polyglot-ui",
+  "name": "Polyglot UI Reference",
+  "description": "Zero-dependency POSIX shell plugin demonstrating KITE list_detail previews and interactive Node forms via NDJSON.",
+  "api_version": 2,
+  "entrypoint": ["./plugin.sh"],
+  "glyph": "\uf120"
+}
