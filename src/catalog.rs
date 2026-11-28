@@ -1586,6 +1586,7 @@ fn rewrite_relative_sdk_path_in_file(
     stage_dir: &Path,
     marker_key: &str,
     sdk_path: &Path,
+    require_relative: bool,
 ) -> Result<(), String> {
     let Ok(content) = fs::read_to_string(file_path) else {
         return Ok(());
@@ -1600,7 +1601,7 @@ fn rewrite_relative_sdk_path_in_file(
                     let old_path = &line[start_q + 1..start_q + 1 + rel_end];
                     let resolved = Path::new(old_path);
                     let exists = if resolved.is_absolute() {
-                        resolved.exists()
+                        !require_relative && resolved.exists()
                     } else {
                         stage_dir.join(resolved).exists()
                     };
@@ -1750,7 +1751,7 @@ pub(crate) fn compile_plugin_in_staging(
                 ));
             }
             let cargo_toml = stage_dir.join("Cargo.toml");
-            rewrite_relative_sdk_path_in_file(&cargo_toml, stage_dir, "kite-plugin", &sdk_path)?;
+            rewrite_relative_sdk_path_in_file(&cargo_toml, stage_dir, "kite-plugin", &sdk_path, false)?;
             let build_out = Command::new("cargo")
                 .args(["build", "--release", "--manifest-path"])
                 .arg(&cargo_toml)
@@ -1789,7 +1790,8 @@ pub(crate) fn compile_plugin_in_staging(
                 ));
             }
             let zon = stage_dir.join("build.zig.zon");
-            rewrite_relative_sdk_path_in_file(&zon, stage_dir, ".path", &sdk_path)?;
+            crate::sdk::ensure_zig_sdk_symlink(stage_dir, &sdk_path)?;
+            rewrite_relative_sdk_path_in_file(&zon, stage_dir, ".path", Path::new(".kite-sdk"), true)?;
             let build_out = Command::new("zig")
                 .args(["build", "-Doptimize=ReleaseSafe"])
                 .current_dir(stage_dir)
@@ -1820,6 +1822,9 @@ pub(crate) fn compile_plugin_in_staging(
             if built_bin != bin_path {
                 fs::copy(&built_bin, &bin_path).map_err(|e| e.to_string())?;
                 let _ = fs::remove_dir_all(stage_dir.join("zig-out"));
+            }
+            if managed_bin_dir.is_some() {
+                let _ = fs::remove_file(stage_dir.join(".kite-sdk"));
             }
             let _ = fs::remove_dir_all(stage_dir.join(".zig-cache"));
         }
@@ -1887,6 +1892,7 @@ fn finalize_staged_install(
             }
         }
     }
+    let _ = crate::sdk::ensure_node_sdk_symlink_if_needed(&final_dir);
     Ok(())
 }
 
@@ -1967,7 +1973,7 @@ fn install_from_git_spec(
 
         let stage_dir = tmp_root.join("stage");
         let _ = fs::remove_dir_all(&stage_dir);
-        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out"])?;
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk", "node_modules"])?;
 
         let stage_bin_dir = tmp_root.join("bin");
         let built_bin = compile_plugin_in_staging(
@@ -2260,7 +2266,7 @@ fn install_resolved_entry_in(
 
         let stage_dir = tmp_root.join("stage");
         let _ = fs::remove_dir_all(&stage_dir);
-        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out"])?;
+        copy_dir_recursive_excluding(&pkg_src, &stage_dir, &["target", ".zig-cache", "zig-out", ".kite-sdk", "node_modules"])?;
 
         let stage_bin_dir = tmp_root.join("bin");
         let built_bin = compile_plugin_in_staging(

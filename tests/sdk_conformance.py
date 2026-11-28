@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / 'docs' / 'kite-plugin-v2.schema.json').read_text(encoding='utf-8'))
@@ -160,10 +161,95 @@ def test_rust():
 
 def test_zig():
     if not shutil.which('zig'):
-        print('[SKIP] zig not installed locally (verified in GitHub Actions)')
+        print('[SKIP] zig not installed')
         return
     subprocess.run(['zig', 'build', 'test'], cwd=ROOT / 'sdk' / 'zig', check=True, timeout=60)
-    print('[PASS] Zig SDK test')
+    with tempfile.TemporaryDirectory(prefix='kite-zig-conf-') as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / 'src').mkdir()
+        (tmp_path / '.kite-sdk').symlink_to(ROOT / 'sdk' / 'zig')
+        fp = (zlib.crc32(b'conf_zig') << 32) | 0x4b495445
+        (tmp_path / 'build.zig.zon').write_text(
+            f""".{{
+    .name = .conf_zig,
+    .version = "0.1.0",
+    .fingerprint = 0x{fp:x},
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{{
+        .kite = .{{
+            .path = ".kite-sdk",
+        }},
+    }},
+    .paths = .{{"build.zig", "build.zig.zon", "src"}},
+}}
+""",
+            encoding='utf-8',
+        )
+        (tmp_path / 'build.zig').write_text(
+            """const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const kite_dep = b.dependency("kite", .{ .target = target, .optimize = optimize });
+    const exe = b.addExecutable(.{
+        .name = "conf-zig",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    exe.root_module.addImport("kite", kite_dep.module("kite"));
+    b.installArtifact(exe);
+}
+""",
+            encoding='utf-8',
+        )
+        (tmp_path / 'src' / 'main.zig').write_text(
+            """const std = @import("std");
+const kite = @import("kite");
+
+fn onSearch(alloc: std.mem.Allocator, q: []const u8, host: kite.Host) !kite.View {
+    const md = try std.fmt.allocPrint(alloc, "# {s}", .{q});
+    var item = try kite.copyResult(alloc, host.plugin_id, "z1", "Zig Title", q);
+    item.preview = kite.markdownNode("m1", md);
+    return .{
+        .catalog = .{ .layout = .list_detail, .selection_style = .zoom, .filters = &.{"All"} },
+        .results = try kite.dupeResults(alloc, &.{item}),
+        .actions = try kite.dupeActions(alloc, &.{
+            .{ .id = "a1", .title = "Copy", .action_type = "copy", .action_value = .{ .string = q } },
+        }),
+    };
+}
+
+fn onEvent(alloc: std.mem.Allocator, ev: kite.Event, _: kite.Host) !kite.EventOutcome {
+    const name = ev.inputString("name") orelse "";
+    return .{ .toast = .{ .title = try std.fmt.allocPrint(alloc, "Submitted {s}", .{name}) } };
+}
+
+pub fn main(init: std.process.Init) !void {
+    try kite.serve(init, onSearch, onEvent);
+}
+""",
+            encoding='utf-8',
+        )
+        subprocess.run(['zig', 'build'], cwd=tmp_path, check=True, timeout=60)
+        proc = subprocess.run(
+            [str(tmp_path / 'zig-out' / 'bin' / 'conf-zig')],
+            input=json.dumps(SEARCH_PAYLOAD) + '\n' + json.dumps(EVENT_PAYLOAD) + '\n',
+            text=True,
+            capture_output=True,
+            env={**os.environ, 'KITE_PLUGIN_ID': 'conf-zig'},
+            timeout=10,
+            check=True,
+        )
+        lines = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
+        assert len(lines) == 2, f'zig expected 2 lines, got {lines}'
+        assert_valid_search(lines[0], 'zig')
+        assert lines[0]['results'][0]['preview']['type'] == 'markdown'
+        assert_valid_event(lines[1], 'zig')
+        assert lines[1]['title'] == 'Submitted alice'
+    print('[PASS] Zig SDK conformance')
 
 
 if __name__ == '__main__':

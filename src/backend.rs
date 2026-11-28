@@ -883,16 +883,28 @@ impl Api2Worker {
                 argv[0] = target_path.to_string_lossy().to_string();
             }
         }
+        let _ = crate::sdk::ensure_node_sdk_symlink_if_needed(plugin_dir);
+
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..])
             .current_dir(plugin_dir)
             .env("KITE_PLUGIN_ID", plugin_id)
             .env("KITE_PLUGIN_DIR", plugin_dir)
+            .env("KITE_SDK_DIR", crate::sdk::sdk_root_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         if let Ok(pythonpath) = crate::commands::pythonpath_with_plugin_api(Some(plugin_dir)) {
             cmd.env("PYTHONPATH", pythonpath);
+        }
+        if let Some((rubylib, sdk_ruby)) = crate::sdk::rubylib_with_sdk() {
+            cmd.env("RUBYLIB", rubylib);
+            cmd.env("KITE_SDK_RUBY", sdk_ruby);
+        }
+        if let Ok(node_sdk) = crate::sdk::sdk_dir("node") {
+            if node_sdk.join("index.mjs").is_file() {
+                cmd.env("KITE_SDK_NODE", node_sdk);
+            }
         }
         let mut child = cmd
             .spawn()

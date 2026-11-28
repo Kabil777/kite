@@ -1,7 +1,8 @@
 .{
-    .name = "kite_plugin",
+    .name = .kite_plugin,
     .version = "0.2.0",
-    .minimum_zig_version = "0.13.0",
+    .fingerprint = 0x8df5ac451bf52021,
+    .minimum_zig_version = "0.17.1",
     .paths = .{
         "build.zig",
         "build.zig.zon",

@@ -147,7 +147,7 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultItem {
     pub id: String,
     pub title: String,
@@ -171,6 +171,25 @@ pub struct ResultItem {
     pub push: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<Node>,
+}
+
+impl Default for ResultItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            subtitle: String::new(),
+            icon: "application-x-executable".to_string(),
+            glyph: String::new(),
+            keywords: String::new(),
+            expression: String::new(),
+            kind: "copy".to_string(),
+            value: serde_json::Value::Null,
+            tag: String::new(),
+            push: false,
+            preview: None,
+        }
+    }
 }
 
 impl ResultItem {
@@ -297,6 +316,9 @@ pub struct Event<'a> {
     pub query: &'a str,
 }
 
+/// Serve a KITE API v2 plugin over stdin/stdout NDJSON.
+///
+/// Note: `stdout` is reserved exclusively for protocol NDJSON lines; write logs to `stderr` (`eprintln!`).
 pub fn serve<S, E>(mut on_search: S, mut on_event: E)
 where
     S: FnMut(&str, &Host<'_>) -> View,
