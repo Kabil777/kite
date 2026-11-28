@@ -34,7 +34,7 @@ USAGE:
   kite plugin install <id|git-url|gh:owner/repo|path> [--build] [--install-deps | --no-deps] [-y|--yes]
                               Install plugin from catalog, Git/GitHub repo, or dir (compiles source plugins)
   kite plugin update [id] [--build] [--install-deps | --no-deps] [-y|--yes]
-                              Update installed plugins via git tags & plugin.json versions (recompiles)
+                              Update installed plugins by comparing plugin.json versions (recompiles)
   kite plugin deps <id> [--install] [-y|--yes]
                               Check or interactively install plugin dependencies
   kite plugin uninstall <id>  Remove an installed plugin

@@ -28,11 +28,11 @@ KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linu
 </p>
 <p align="center">
   <img src="assets/screenshots/preview-panel.png" alt="Split detail preview panel" width="48%" />
-  <img src="assets/screenshots/preview-gallery.png" alt="Wallpaper gallery strip carousel" width="48%" />
+  <img src="assets/screenshots/preview-gallery.png" alt="Wallpaper gallery grid" width="48%" />
 </p>
 <p align="center">
   <img src="assets/screenshots/preview-web.png" alt="Web search suggestions" width="48%" />
-  <img src="assets/screenshots/preview-loading.png" alt="Smooth search loading indicator" width="48%" />
+  <img src="assets/screenshots/preview-howto.png" alt="Plugin HOWTO markdown view" width="48%" />
 </p>
 
 <details>
@@ -72,8 +72,9 @@ KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linu
 **Runtime tools (optional, by feature):**
 - `wl-clipboard` (`wl-paste` / `wl-copy`) for built-in clipboard history and copying (`xclip` on X11)
 - `hyprctl`, `swaymsg`, or `niri` for the window switcher
-- `python3` for external plugins (`calculator`, `gopass`, `hyprland-wallpapers`)
-- `JetBrainsMono Nerd Font` & `Noto Color Emoji` for UI glyphs and emojis
+- `git` for installing plugins directly from Git/GitHub repositories (supports sparse `#subpath` checkout)
+- `python3`, `go`, `rustc`/`cargo`, `zig`, `node`, or `ruby` depending on installed external/SDK plugins
+- `JetBrainsMono Nerd Font` & `Noto Color Emoji` for glyphs/emojis (falls back to installed Nerd/Emoji fonts and `Adwaita` / `hicolor` icon themes)
 
 ### Build & Install
 
@@ -169,20 +170,27 @@ KITE automatically configures `~/.gnupg/gpg-agent.conf` and `~/.config/pinentry/
 
 ---
 
-## Plugins & `kite` CLI
+## Plugins, SDKs & `kite` CLI
 
-Install and manage plugins from the in-app **Plugin marketplace** or via the `kite` CLI. Local symlinks in `~/.config/kite/plugin/<id>` take priority over catalog installs in `~/.local/share/kite/plugins/<id>` and are untouched by updates.
+Install and manage plugins from the in-app **Plugin marketplace** or via the `kite` CLI. Local symlinks in `~/.config/kite/plugin/<id>` take priority over catalog installs in `~/.local/share/kite/plugins/<id>` and are skipped by updates.
+
+Plugins can be installed from configured catalogs, local paths, or any Git/GitHub repository (including monorepo `#subpath` sparse checkouts). Updates compare the installed `plugin.json` `"version"` directly against upstream (no Git tags needed), and compiled SDK plugins (`go`, `rust`, `zig`) build automatically into `~/.local/share/kite/bin/<id>` without requiring `"entrypoint"` in `plugin.json`:
 
 ```sh
-kite source refresh                  # Refresh catalog indexes
-kite catalog list                    # List available plugins
-kite plugin install calculator       # Install a plugin (--install-deps to resolve deps)
-kite plugin list                     # List installed/linked plugins
-kite plugin info gopass              # Inspect metadata, effective config, and dependencies
-kite config                          # Print effective config with all defaults & plugin values
-kite config defaults                 # Print raw built-in & plugin defaults
-kite theme list                      # List built-in theme presets
+kite source refresh                                    # Refresh catalog indexes
+kite catalog list                                      # List available plugins
+kite plugin install calculator                         # Install from catalog (--install-deps to resolve deps)
+kite plugin install gh:Kabil777/kite_plugins#plugins/calculator  # Sparse-checkout a monorepo subpath
+kite plugin update --build                             # Update by plugin.json version & rebuild compiled binaries
+kite plugin list                                       # List installed/linked plugins
+kite plugin info gopass                                # Inspect metadata, effective config, and dependencies
+kite sdk install all                                   # Install polyglot SDKs (go, rust, zig, node, ruby, python)
+kite sdk new my-plugin --lang go                       # Scaffold a new API v2 plugin
+kite config                                            # Print effective config with all defaults & plugin values
+kite theme list                                        # List built-in theme presets
 ```
+
+KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, `node`, `ruby`, and `python`. See [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
 
 <details>
 <summary>Full CLI reference</summary>
@@ -199,7 +207,10 @@ kite theme list                      # List built-in theme presets
 | `kite source list\|add\|remove\|refresh` | Manage catalog sources |
 | `kite catalog list\|search` | Browse and search catalog plugins |
 | `kite plugin list\|info\|config\|deps` | Inspect plugins and check/install dependencies |
-| `kite plugin install\|update\|uninstall` | Install, update, or remove plugins |
+| `kite plugin install <id\|git-url\|gh:owner/repo\|path> [--build]` | Install from catalog, Git `#subpath`, or local path (compiles source plugins) |
+| `kite plugin update [id] [--build]` | Update installed plugins by comparing `plugin.json` versions |
+| `kite plugin uninstall <id>` | Remove an installed plugin |
+| `kite sdk list\|install\|uninstall\|path\|new` | Manage API v2 language SDKs and scaffold new plugins |
 
 </details>
 
@@ -253,15 +264,16 @@ Run `kite config` to inspect the complete effective YAML (including every core d
 
 ![KITE Architecture](docs/architecture.svg)
 
-- **Rust Core (`src/`)** — Config, themes & live reload (`config.rs`, `watcher.rs`), ranking & favorites (`ranking.rs`, `favorites.rs`), SQLite clipboard engine (`clipboard.rs`), modal input controller (`vim.rs`), plugin host & catalog (`backend.rs`, `catalog.rs`), and C FFI (`ffi.rs`).
-- **Qt6 Frontend (`qt/`)** — `wlr-layer-shell` integration (`shell_plugin/`), Wayland background blur (`blur_helper.cpp`), virtualized list/grid views, `DetailPanel`, `ActionPalette`, `FilterMenu`, `MarkdownView`, and `MarketplacePanel`.
+- **Rust Core (`src/`)** — Config, themes & live reload (`config.rs`, `watcher.rs`), ranking & favorites (`ranking.rs`, `favorites.rs`), SQLite clipboard engine (`clipboard.rs`), modal input controller (`vim.rs`), plugin host, catalog & SDK manager (`backend.rs`, `catalog.rs`, `sdk.rs`), and C FFI (`ffi.rs`).
+- **Qt6 Frontend (`qt/`)** — `wlr-layer-shell` integration (`shell_plugin/`), Wayland background blur (`blur_helper.cpp`), virtualized list/grid/carousel views, `DetailPanel`, `ActionPalette`, `FilterMenu`, `MarkdownView`, `MarketplacePanel`, and `NodeView`.
 
-For architectural details and the Linux / DevOps / SRE / Data Engineering plugin roadmap, see **[SPEC.md](SPEC.md)** and [docs/architecture.html](docs/architecture.html).
+For architectural details and the Linux / DevOps / SRE / Data Engineering plugin roadmap, see **[SPEC.md](SPEC.md)**, **[docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md)**, and [docs/architecture.html](docs/architecture.html).
 
 ## Development
 
 ```sh
 cargo test --no-default-features --lib --bin kite
 ./install.sh
-KITE_NO_AUTO_WATCH=1 kite-shell --self-test
+python3 tests/sdk_conformance.py
+KITE_NO_AUTO_WATCH=1 QT_QPA_PLATFORM=offscreen kite-shell --self-test
 ```

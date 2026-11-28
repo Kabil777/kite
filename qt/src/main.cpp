@@ -121,12 +121,33 @@ int main(int argc, char *argv[])
     if (args.contains(QStringLiteral("--self-test"))) {
         return win.runSelfTest();
     }
-    if (const int capIdx = args.indexOf(QStringLiteral("--capture-screenshots"));
-        capIdx >= 0 && capIdx + 1 < args.size()) {
-        return win.captureScreenshots(args.at(capIdx + 1));
-    }
     if (!dmenuMode) {
-        if (args.contains(QStringLiteral("--test-action-menu"))) {
+        const int qIdx = args.indexOf(QStringLiteral("--test-query"));
+        const QString testQuery = (qIdx >= 0 && qIdx + 1 < args.size()) ? args.at(qIdx + 1) : QString();
+        const int pIdx = args.indexOf(QStringLiteral("--test-plugin"));
+        const QString testPlugin = (pIdx >= 0 && pIdx + 1 < args.size()) ? args.at(pIdx + 1) : QString();
+        const bool wantActions = args.contains(QStringLiteral("--test-action-menu"));
+
+        if (!testPlugin.isEmpty()) {
+            QTimer::singleShot(250, &win, [&win, testPlugin, testQuery, wantActions]() {
+                win.openTestPlugin(testPlugin);
+                if (!testQuery.isEmpty()) {
+                    QTimer::singleShot(220, &win, [&win, testQuery, wantActions]() {
+                        win.openTestQuery(testQuery);
+                        if (wantActions) QTimer::singleShot(250, &win, &LauncherWindow::openTestActionMenu);
+                    });
+                } else if (wantActions) {
+                    QTimer::singleShot(350, &win, &LauncherWindow::openTestActionMenu);
+                }
+            });
+        } else if (!testQuery.isEmpty()) {
+            QTimer::singleShot(250, &win, [&win, testQuery, wantActions]() {
+                win.openTestQuery(testQuery);
+                if (wantActions) {
+                    QTimer::singleShot(450, &win, &LauncherWindow::openTestActionMenu);
+                }
+            });
+        } else if (wantActions) {
             QTimer::singleShot(250, &win, &LauncherWindow::openTestActionMenu);
         } else if (const int mpIdx = args.indexOf(QStringLiteral("--test-mp-detail"));
                    mpIdx >= 0 && mpIdx + 1 < args.size()) {
@@ -163,12 +184,6 @@ int main(int argc, char *argv[])
                     QCoreApplication::sendEvent(w, &h1);
                 }
             });
-        } else {
-            const int idx = args.indexOf(QStringLiteral("--test-plugin"));
-            if (idx >= 0 && idx + 1 < args.size()) {
-                const QString pid = args.at(idx + 1);
-                QTimer::singleShot(250, &win, [&win, pid]() { win.openTestPlugin(pid); });
-            }
         }
     }
     const int rc = app.exec();

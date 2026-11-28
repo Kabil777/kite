@@ -44,8 +44,8 @@ public:
     void openTestMarketplaceDetail(const QString &pluginId);
     void openTestClipFilter();
     void openTestHowto(const QString &pluginId);
+    void openTestQuery(const QString &query);
     int runSelfTest();
-    int captureScreenshots(const QString &outDir);
 
 protected:
     bool eventFilter(QObject *obj, QEvent *ev) override;
