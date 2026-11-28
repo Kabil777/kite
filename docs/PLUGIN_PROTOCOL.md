@@ -1,6 +1,6 @@
 # KITE Plugin UI & Worker Protocol (API v2)
 
-KITE renders **all UI natively in Qt6** (`LauncherWindow`, `QListView`, `ResultDelegate`, `DetailPanel`, `NodeView`, `ActionPalette`). Plugins in **any language** (Python, Rust, Go, Node.js, Bash, C) communicate with the host purely via JSON over `stdin` / `stdout`—no Qt bindings or shared libraries required.
+KITE renders **all UI natively in Qt6** (`LauncherWindow`, `QListView`, `ResultDelegate`, `DetailPanel`, `NodeView`, `ActionPalette`). Plugins in **any language** (`go`, `rust`, `zig`, `python`, or any executable speaking NDJSON/JSON-RPC) communicate with the host purely via JSON over `stdin` / `stdout`—no Qt bindings or shared libraries required.
 
 ---
 
@@ -27,13 +27,14 @@ Every plugin lives in its own directory (`~/.config/kite/plugin/<id>/` or `~/.lo
 ```
 
 ### Entrypoint modes
-All interactive plugins run as child processes speaking one of the two wire protocols below—Rust has no Python-specific runner:
+All interactive plugins run as child processes speaking one of the two wire protocols below (`"sdk": "go" | "rust" | "zig"` plugins omit `"entrypoint"` and compile on install into `~/.local/share/kite/bin/<id>`; Python plugins with `"sdk": "python"` or `__init__.py` infer `python3 -m plugin_api`):
 
 1. **`"entrypoint"`** (string or `[cmd, ...args]`):
-   Spawns a persistent child process speaking **NDJSON** (1 JSON object per line on `stdin`/`stdout`; logs on `stderr`). Relative executables resolve inside the plugin directory, and `KITE_PLUGIN_ID` / `KITE_PLUGIN_DIR` are passed in env.
-   - Python plugins using [`plugin_api.py`](file:///home/kabil/Projects/kite_plugins/plugin_api.py) declare `"entrypoint": ["python3", "-m", "plugin_api"]` (or fall back to it automatically if `__init__.py` exists), or can omit `plugin_api.py` entirely with `"entrypoint": ["python3", "main.py"]`.
+   Spawns a persistent child process speaking **NDJSON** (1 JSON object per line on `stdin`/`stdout`; logs on `stderr`). Relative executables resolve inside the plugin directory, and `KITE_PLUGIN_ID`, `KITE_PLUGIN_DIR`, `KITE_SDK_DIR`, and `PYTHONPATH` are passed in env.
+   - Python plugins using [`plugin_api.py`](file:///home/kabil/Projects/kite_plugins/plugin_api.py) declare `"sdk": "python"` (or omit `"entrypoint"` when `__init__.py` exists), or run standalone scripts with `"entrypoint": ["python3", "main.py"]`.
+   - Compiled SDK plugins (`examples/go-ports`) declare `"sdk": "go" | "rust" | "zig"` cleanly with no `"entrypoint"` field.
 2. **`"command"`** (string or `[cmd, ...args]`):
-   Spawns a persistent child process speaking **JSON-RPC 2.0** (`initialize`, `search`, `handle_event`)—compatible with legacy child plugins such as `examples/node-tool`.
+   Spawns a persistent child process speaking **JSON-RPC 2.0** (`initialize`, `search`, `handle_event`) for compatibility with JSON-RPC child workers.
 
 ---
 

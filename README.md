@@ -190,7 +190,7 @@ kite config                                            # Print effective config 
 kite theme list                                        # List built-in theme presets
 ```
 
-KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, and `python`. See [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
+KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, and `python`. See **[CLI Reference](docs/cli-refrence.md)**, [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
 
 <details>
 <summary>Full CLI reference</summary>

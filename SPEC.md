@@ -56,19 +56,17 @@ KITE is a **Linux-native engineering command surface**, not a general-purpose de
 
 To make KITE genuinely powerful for DevOps, SRE, and Data Engineering workflows without sacrificing simplicity, the core host and `plugin_api` need four targeted upgrades:
 
-### 3.1 Generalized `DetailPanel` for All Plugins (`list_detail` layout)
-- **Current state**: `DetailPanel` (`qt/src/detail_panel.cpp`) is only shown for the built-in `clipboard` stage, even though `plugin_api.py` (`Catalog.layout = 'list_detail'`) and `Result.preview` already exist in the schema.
-- **Plan**:
+### 3.1 Generalized `DetailPanel` for All Plugins (`list_detail` layout) — Implemented
+- **Implemented baseline**: `DetailPanel` (`qt/src/detail_panel.cpp`) now renders Markdown/key-value/image `preview` nodes for any plugin declaring `layout: "list_detail"` or returning `Result.preview`.
   1. Expose `preview` metadata in `backend.rs` (`BackendResultDto` -> `ResultItem` or `kite_query_preview_json` FFI).
   2. Support structured metadata tables (key/value pairs like `Status`, `Namespace`, `Node`, `Restarts`, `Age`, `Image`) plus syntax-friendly monospaced text/YAML/JSON/Markdown in `DetailPanel` whenever a plugin declares `layout: "list_detail"` or returns a `preview` node.
   3. Lazy-fetch heavy previews on selection change (debounced, matching `scheduleClipboardPreview()`).
 
-### 3.2 Polyglot Native Plugin Workers (`PluginManifest.command`)
-- **Current state**: `PluginManifest` (`src/commands.rs`) parses `command: Option<Vec<String>>`, but `Api2Worker::spawn` (`src/backend.rs`) hardcodes `python3` + `API2_WORKER_SCRIPT`.
-- **Plan**:
-  1. When `manifest.command` is specified (e.g., `["./bin/k8s-worker"]` or `["node", "worker.js"]` or `["go", "run", ...]`), spawn that executable directly over the same newline-delimited JSON stdio protocol (`{"op": "search", ...}` / `{"op": "event", ...}`).
-  2. Keep `python3` + `plugin_api.py` as the zero-boilerplate default when `command` is omitted.
-  3. Enable high-throughput Rust/Go binary plugins for heavy infrastructure queries (`kubectl`, `docker`, AWS, DuckDB) with < 5ms response times.
+### 3.2 Polyglot Native Plugin Workers (`entrypoint` / `command` / `sdk`) — Implemented
+- **Implemented baseline**: `Api2Worker` (`src/backend.rs`) spawns NDJSON (`entrypoint` / SDK-inferred) and JSON-RPC 2.0 (`command`) workers across Go, Rust, Zig, Python, or arbitrary executables, with source compilation into `~/.local/share/kite/bin/<id>`.
+  1. When `manifest.command` / `manifest.entrypoint` / `manifest.sdk` is specified, spawn or compile that worker directly over stdin/stdout JSON (`{"op": "search", ...}` / `{"op": "event", ...}`).
+  2. Keep `python3` + `plugin_api.py` as the zero-boilerplate default when `__init__.py` exists without `command`/`entrypoint`.
+  3. Enable high-throughput Rust/Go/Zig binary plugins for heavy infrastructure queries (`kubectl`, `docker`, AWS, DuckDB) with < 5ms response times.
 
 ### 3.3 Terminal / `tmux` Execution Action (`exec_terminal`)
 - **Current state**: `exec` spawns detached background commands with stdout/stderr redirected to `/dev/null` (`src/backend.rs`), which cannot host interactive commands (`kubectl exec -it`, `ssh`, `docker logs -f`, `psql`, `htop`).
