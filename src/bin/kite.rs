@@ -45,7 +45,7 @@ USAGE:
   kite sdk uninstall <lang|all>
                               Remove an installed plugin SDK
   kite sdk path <lang>        Print the installed path for an SDK
-  kite sdk new <id> --lang <lang> [--dir <path>]
+  kite sdk new <id> --lang <lang> [--dir <path>] [--with-catalog] [--with-git]
                               Scaffold a new plugin using the installed SDK
 "#
     );
@@ -1128,6 +1128,8 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
             let mut plugin_id: Option<String> = None;
             let mut lang: Option<String> = None;
             let mut out_dir: Option<String> = None;
+            let mut with_catalog = false;
+            let mut with_git = false;
             let mut i = 1usize;
             while i < args.len() {
                 if let Some(v) = parse_flag_value(args, &mut i, "--lang")? {
@@ -1136,6 +1138,12 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                     lang = Some(v);
                 } else if let Some(v) = parse_flag_value(args, &mut i, "--dir")? {
                     out_dir = Some(v);
+                } else if args[i] == "--with-catalog" || args[i] == "--with-catalogue" {
+                    with_catalog = true;
+                    i += 1;
+                } else if args[i] == "--with-git" {
+                    with_git = true;
+                    i += 1;
                 } else if args[i].starts_with('-') {
                     return Err(format!("Unknown flag '{}'", args[i]));
                 } else if plugin_id.is_none() {
@@ -1146,7 +1154,8 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                 }
             }
             let id = plugin_id.ok_or_else(|| {
-                "Usage: kite sdk new <plugin-id> --lang <lang> [--dir <path>]".to_string()
+                "Usage: kite sdk new <plugin-id> --lang <lang> [--dir <path>] [--with-catalog] [--with-git]"
+                    .to_string()
             })?;
             let chosen_lang = lang.ok_or_else(|| {
                 format!(
@@ -1154,10 +1163,14 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                     sdk::SUPPORTED_SDKS.join(", ")
                 )
             })?;
-            let dest = sdk::scaffold_plugin(
+            let dest = sdk::scaffold_plugin_with_options(
                 &id,
                 &chosen_lang,
                 out_dir.as_deref().map(std::path::Path::new),
+                sdk::ScaffoldOptions {
+                    with_catalog,
+                    with_git,
+                },
             )?;
             println!("Scaffolded '{}' ({}) plugin in {}", id, chosen_lang, dest.display());
             Ok(())

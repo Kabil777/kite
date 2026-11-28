@@ -526,13 +526,93 @@ fn validate_plugin_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScaffoldOptions {
+    pub with_catalog: bool,
+    pub with_git: bool,
+}
+
+fn write_or_update_catalog_json(
+    catalog_path: &Path,
+    default_name: &str,
+    plugin_id: &str,
+    pointer: &str,
+) -> Result<(), String> {
+    let mut doc = if catalog_path.is_file() {
+        let raw = fs::read_to_string(catalog_path).map_err(|e| e.to_string())?;
+        serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("Invalid existing {}: {}", catalog_path.display(), e))?
+    } else {
+        serde_json::json!({
+            "schema": 2,
+            "name": default_name,
+            "plugins": {}
+        })
+    };
+    let obj = doc
+        .as_object_mut()
+        .ok_or_else(|| format!("Existing {} must be a JSON object", catalog_path.display()))?;
+    obj.entry("schema").or_insert_with(|| serde_json::json!(2));
+    obj.entry("name")
+        .or_insert_with(|| serde_json::json!(default_name));
+    let plugins_val = obj
+        .entry("plugins")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let plugins_map = plugins_val
+        .as_object_mut()
+        .ok_or_else(|| format!("'plugins' in {} must be a JSON object", catalog_path.display()))?;
+    plugins_map.insert(plugin_id.to_string(), serde_json::json!(pointer));
+    let formatted = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
+    fs::write(catalog_path, formatted).map_err(|e| e.to_string())
+}
+
+fn ensure_git_repo_and_ignore(
+    git_root: &Path,
+    plugin_dir: &Path,
+    plugin_id: &str,
+) -> Result<(), String> {
+    let ignore_path = plugin_dir.join(".gitignore");
+    if !ignore_path.exists() {
+        let content = format!(
+            "/target\nCargo.lock\n/.zig-cache\n/zig-out\n/node_modules\n__pycache__/\n*.py[cod]\n*.o\n*.so\n/{id}\n",
+            id = plugin_id
+        );
+        fs::write(&ignore_path, content).map_err(|e| e.to_string())?;
+    }
+    if !git_root.join(".git").exists() {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(git_root)
+            .args(["init", "-q"])
+            .output()
+            .map_err(|e| format!("Failed to run git init in {}: {}", git_root.display(), e))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git init failed in {}: {}",
+                git_root.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Generate a runnable plugin skeleton wired to the installed SDK for `lang`.
 pub fn scaffold_plugin(
     plugin_id: &str,
     lang: &str,
     out_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    scaffold_plugin_in(&sdk_root_dir(), plugin_id, lang, out_dir)
+    scaffold_plugin_with_options(plugin_id, lang, out_dir, ScaffoldOptions::default())
+}
+
+pub fn scaffold_plugin_with_options(
+    plugin_id: &str,
+    lang: &str,
+    out_dir: Option<&Path>,
+    opts: ScaffoldOptions,
+) -> Result<PathBuf, String> {
+    scaffold_plugin_in_with_options(&sdk_root_dir(), plugin_id, lang, out_dir, opts)
 }
 
 pub fn scaffold_plugin_in(
@@ -540,6 +620,22 @@ pub fn scaffold_plugin_in(
     plugin_id: &str,
     lang: &str,
     out_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    scaffold_plugin_in_with_options(
+        sdk_root,
+        plugin_id,
+        lang,
+        out_dir,
+        ScaffoldOptions::default(),
+    )
+}
+
+pub fn scaffold_plugin_in_with_options(
+    sdk_root: &Path,
+    plugin_id: &str,
+    lang: &str,
+    out_dir: Option<&Path>,
+    opts: ScaffoldOptions,
 ) -> Result<PathBuf, String> {
     validate_plugin_id(plugin_id)?;
     let norm = normalize_lang(lang)?;
@@ -700,6 +796,44 @@ pub fn scaffold_plugin_in(
         _ => {}
     }
 
+    let mut repo_root_for_git = target_dir.clone();
+    if opts.with_catalog {
+        let under_plugins_dir = target_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("plugins")
+            && target_dir.file_name().and_then(|n| n.to_str()) == Some(plugin_id);
+
+        if under_plugins_dir {
+            if let Some(repo_root) = target_dir.parent().and_then(|p| p.parent()) {
+                let catalog_name = repo_root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("custom");
+                write_or_update_catalog_json(
+                    &repo_root.join("catalogue.json"),
+                    catalog_name,
+                    plugin_id,
+                    &format!("./plugins/{}", plugin_id),
+                )?;
+                repo_root_for_git = repo_root.to_path_buf();
+            }
+        } else {
+            write_or_update_catalog_json(
+                &target_dir.join("catalogue.json"),
+                plugin_id,
+                plugin_id,
+                ".",
+            )?;
+        }
+    }
+
+    if opts.with_git {
+        ensure_git_repo_and_ignore(&repo_root_for_git, &target_dir, plugin_id)?;
+    }
+
     Ok(target_dir)
 }
 
@@ -811,6 +945,64 @@ mod tests {
         assert!(tmp.join("plug-zig/build.zig.zon").is_file());
         assert!(tmp.join("plug-ruby/plugin.rb").is_file());
         assert!(tmp.join("plug-python/plugin.py").is_file());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_scaffold_with_catalog_and_git() {
+        let tmp = unique_tmp_dir("scaffold-opts");
+        let sdk_root = tmp.join("sdk");
+
+        // 1. Standalone plugin with catalogue.json (".") + git repo
+        let solo_dir = tmp.join("solo-go");
+        scaffold_plugin_in_with_options(
+            &sdk_root,
+            "solo-go",
+            "go",
+            Some(&solo_dir),
+            ScaffoldOptions {
+                with_catalog: true,
+                with_git: true,
+            },
+        )
+        .unwrap();
+        assert!(solo_dir.join(".git").is_dir());
+        assert!(solo_dir.join(".gitignore").is_file());
+        let solo_cat: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(solo_dir.join("catalogue.json")).unwrap()).unwrap();
+        assert_eq!(solo_cat["schema"], 2);
+        assert_eq!(solo_cat["plugins"]["solo-go"], ".");
+
+        // 2. Multi-plugin repo layout appends plugins and inits git at repo root
+        let mono_root = tmp.join("my-catalog");
+        let opts = ScaffoldOptions {
+            with_catalog: true,
+            with_git: true,
+        };
+        scaffold_plugin_in_with_options(
+            &sdk_root,
+            "plug-one",
+            "node",
+            Some(&mono_root.join("plugins/plug-one")),
+            opts,
+        )
+        .unwrap();
+        scaffold_plugin_in_with_options(
+            &sdk_root,
+            "plug-two",
+            "rust",
+            Some(&mono_root.join("plugins/plug-two")),
+            opts,
+        )
+        .unwrap();
+        assert!(mono_root.join(".git").is_dir());
+        assert!(mono_root.join("plugins/plug-one/.gitignore").is_file());
+        assert!(mono_root.join("plugins/plug-two/.gitignore").is_file());
+        let mono_cat: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(mono_root.join("catalogue.json")).unwrap()).unwrap();
+        assert_eq!(mono_cat["plugins"]["plug-one"], "./plugins/plug-one");
+        assert_eq!(mono_cat["plugins"]["plug-two"], "./plugins/plug-two");
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

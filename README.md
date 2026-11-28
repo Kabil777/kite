@@ -185,7 +185,7 @@ kite plugin update --build                             # Update by plugin.json v
 kite plugin list                                       # List installed/linked plugins
 kite plugin info gopass                                # Inspect metadata, effective config, and dependencies
 kite sdk install all                                   # Install polyglot SDKs (go, rust, zig, node, ruby, python)
-kite sdk new my-plugin --lang go                       # Scaffold a new API v2 plugin
+kite sdk new my-plugin --lang go --with-catalog --with-git  # Scaffold plugin + catalogue.json + git repo
 kite config                                            # Print effective config with all defaults & plugin values
 kite theme list                                        # List built-in theme presets
 ```

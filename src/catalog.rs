@@ -637,9 +637,15 @@ fn hydrate_pointer_entry(
         return hydrate_git_spec(id_hint, &spec);
     }
 
-    // Relative pointer inside catalog source directory/URL (e.g. "./plugins/calculator")
-    let rel = validate_relative_subpath(pointer)?
-        .ok_or_else(|| format!("Invalid relative plugin pointer '{}'", pointer))?;
+    // Relative pointer inside catalog source directory/URL (e.g. "./plugins/calculator" or ".")
+    let rel_opt: Option<String> = if matches!(pointer.trim(), "." | "./") {
+        None
+    } else {
+        Some(
+            validate_relative_subpath(pointer)?
+                .ok_or_else(|| format!("Invalid relative plugin pointer '{}'", pointer))?,
+        )
+    };
 
     if let Some(local_src) = normalize_local_url(catalog_url) {
         let base_dir = if local_src.is_file() {
@@ -647,7 +653,10 @@ fn hydrate_pointer_entry(
         } else {
             local_src
         };
-        let pkg_dir = base_dir.join(&rel);
+        let pkg_dir = match &rel_opt {
+            Some(rel) => base_dir.join(rel),
+            None => base_dir.clone(),
+        };
         let raw = fs::read_to_string(pkg_dir.join("plugin.json"))
             .map_err(|e| format!("Missing {}: {}", pkg_dir.join("plugin.json").display(), e))?;
         let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
@@ -657,7 +666,7 @@ fn hydrate_pointer_entry(
             &val,
             base_str.clone(),
             base_str,
-            Some(rel),
+            rel_opt,
             None,
             None,
         );
@@ -674,28 +683,37 @@ fn hydrate_pointer_entry(
             } else {
                 String::new()
             };
-            let full_sub = format!("{}{}", catalog_dir, rel);
+            let full_sub_raw = match &rel_opt {
+                Some(rel) => format!("{}{}", catalog_dir, rel),
+                None => catalog_dir.trim_end_matches('/').to_string(),
+            };
+            let sub_slash = if full_sub_raw.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", full_sub_raw)
+            };
+            let sub_opt = (!full_sub_raw.is_empty()).then_some(full_sub_raw);
             let raw_manifest = format!(
-                "https://raw.githubusercontent.com/{}/{}/{}/{}/plugin.json",
-                owner, repo, branch, full_sub
+                "https://raw.githubusercontent.com/{}/{}/{}/{}plugin.json",
+                owner, repo, branch, sub_slash
             );
             let raw_cfg = format!(
-                "https://raw.githubusercontent.com/{}/{}/{}/{}/config.yaml",
-                owner, repo, branch, full_sub
+                "https://raw.githubusercontent.com/{}/{}/{}/{}config.yaml",
+                owner, repo, branch, sub_slash
             );
             let bytes = fetch_bytes(&raw_manifest)?;
             let val: serde_json::Value =
                 serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             let spec = GitRepoSpec {
                 repo_url: format!("https://github.com/{}/{}", owner, repo),
-                subpath: Some(full_sub.clone()),
+                subpath: sub_opt.clone(),
             };
             return entry_from_manifest(
                 id_hint,
                 &val,
                 spec.repo_url.clone(),
                 spec.canonical_archive_url(),
-                Some(full_sub),
+                sub_opt,
                 Some(raw_cfg),
                 None,
             );
@@ -706,8 +724,12 @@ fn hydrate_pointer_entry(
         .rsplit_once('/')
         .map(|(dir, _)| dir)
         .unwrap_or(catalog_url);
-    let manifest_url = format!("{}/{}/plugin.json", base_url, rel);
-    let cfg_url = format!("{}/{}/config.yaml", base_url, rel);
+    let prefix = match &rel_opt {
+        Some(rel) => format!("{}/{}", base_url, rel),
+        None => base_url.to_string(),
+    };
+    let manifest_url = format!("{}/plugin.json", prefix);
+    let cfg_url = format!("{}/config.yaml", prefix);
     let bytes = fetch_bytes(&manifest_url)?;
     let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     entry_from_manifest(
@@ -715,7 +737,7 @@ fn hydrate_pointer_entry(
         &val,
         catalog_url.to_string(),
         manifest_url,
-        Some(rel),
+        rel_opt,
         Some(cfg_url),
         None,
     )
@@ -3182,6 +3204,21 @@ mod tests {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
         assert!(!stray_stage, "Failed install must not leave .staging-* directories");
+
+        // Verify "." relative pointer works for standalone catalogue.json
+        let solo_dir = tmp.join("solo-cat");
+        fs::create_dir_all(&solo_dir).unwrap();
+        fs::write(
+            solo_dir.join("plugin.json"),
+            r#"{"id":"solo-plug","name":"Solo","version":"0.4.0","api_version":2}"#,
+        )
+        .unwrap();
+        let solo_cat = r#"{"schema":2,"name":"solo","plugins":{"solo-plug":"."}}"#;
+        let solo_doc = parse_catalog_doc(solo_cat.as_bytes(), solo_dir.to_str().unwrap()).unwrap();
+        assert_eq!(solo_doc.plugins.len(), 1);
+        assert_eq!(solo_doc.plugins[0].id, "solo-plug");
+        assert_eq!(solo_doc.plugins[0].version, "0.4.0");
+        assert!(solo_doc.plugins[0].subpath.is_none());
 
         let _ = fs::remove_dir_all(&tmp);
     }
