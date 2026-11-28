@@ -3008,6 +3008,126 @@ int LauncherWindow::runSelfTest()
     return 0;
 }
 
+int LauncherWindow::captureScreenshots(const QString &outDir)
+{
+    QDir().mkpath(outDir);
+    auto waitMs = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    auto saveShot = [&](const QString &name, QWidget *target = nullptr) {
+        QWidget *w = target ? target : static_cast<QWidget *>(this);
+        w->repaint();
+        QCoreApplication::processEvents();
+        const QString path = QDir(outDir).filePath(name);
+        if (!w->grab().save(path)) {
+            qWarning("Failed to save screenshot: %s", qPrintable(path));
+            return false;
+        }
+        return true;
+    };
+
+    waitMs(250);
+    if (!saveShot(QStringLiteral("preview-qt.png"))) return 1;
+
+    // App search
+    m_searchBar->setText(QStringLiteral("browser"));
+    handleSearchTextEdited(QStringLiteral("browser"));
+    waitMs(150);
+    if (!saveShot(QStringLiteral("preview-apps.png"))) return 2;
+
+    // Calculator / Instant math card
+    m_searchBar->setText(QStringLiteral("sqrt(2)"));
+    handleSearchTextEdited(QStringLiteral("sqrt(2)"));
+    for (int i = 0; i < 25; ++i) {
+        waitMs(100);
+        if (m_rootModel->rowCount() > 0) {
+            const auto first = m_rootModel->itemAt(0);
+            if (first && (!first->expression.isEmpty() || first->id.startsWith(QLatin1String("math")) || first->id.startsWith(QLatin1String("calc")))) {
+                break;
+            }
+        }
+    }
+    waitMs(120);
+    if (!saveShot(QStringLiteral("preview-math.png"))) return 3;
+
+    // Action palette
+    toggleActionMenu();
+    waitMs(120);
+    if (m_actionPalette && m_actionPalette->isOpen()) {
+        if (!saveShot(QStringLiteral("preview-actions.png"), m_actionPalette)) return 4;
+        toggleActionMenu();
+        waitMs(80);
+    }
+
+    // Emoji grid
+    m_searchBar->setText(QString());
+    handleSearchTextEdited(QString());
+    waitMs(80);
+    pushStage(QStringLiteral("emoji"), QString(), QString());
+    waitMs(150);
+    m_searchBar->setText(QStringLiteral("point"));
+    handleSearchTextEdited(QStringLiteral("point"));
+    waitMs(150);
+    if (m_stageModel->rowCount() > 2) {
+        m_stageView->setCurrentIndex(m_stageModel->index(2, 0));
+        waitMs(80);
+    }
+    if (!saveShot(QStringLiteral("preview-emoji.png"))) return 5;
+    popStage();
+    waitMs(80);
+
+    // Split detail preview panel via Clipboard
+    pushStage(QStringLiteral("clipboard"), QString(), QString());
+    waitMs(250);
+    if (m_stageModel->rowCount() > 0) {
+        m_stageView->setCurrentIndex(m_stageModel->index(0, 0));
+        handleSelectionChanged();
+        waitMs(150);
+    }
+    if (!saveShot(QStringLiteral("preview-panel.png"))) return 6;
+
+    // Smooth loading progress bar
+    m_searchBar->setLoading(true);
+    waitMs(450);
+    if (!saveShot(QStringLiteral("preview-loading.png"))) return 7;
+    m_searchBar->setLoading(false);
+    popStage();
+    waitMs(80);
+
+    // Web suggestions
+    pushStage(QStringLiteral("web"), QString(), QString());
+    waitMs(80);
+    m_searchBar->setText(QStringLiteral("python"));
+    m_stages.last().query = QStringLiteral("python");
+    runQueryForStage(QStringLiteral("web"), QStringLiteral("python"), QString());
+    for (int i = 0; i < 45; ++i) {
+        waitMs(100);
+        if (m_stageModel->rowCount() >= 2) break;
+    }
+    waitMs(120);
+    if (!saveShot(QStringLiteral("preview-web.png"))) return 8;
+    popStage();
+    waitMs(80);
+
+    // Centered gallery / wallpaper strip
+    pushStage(QStringLiteral("hyprland-wallpapers"), QString(), QString());
+    for (int i = 0; i < 30; ++i) {
+        waitMs(120);
+        if (m_stageModel->rowCount() >= 3) break;
+    }
+    if (m_stageModel->rowCount() > 1) {
+        m_stageView->setCurrentIndex(m_stageModel->index(1, 0));
+        waitMs(450);
+    } else if (m_stageModel->rowCount() > 0) {
+        waitMs(450);
+    }
+    if (!saveShot(QStringLiteral("preview-gallery.png"))) return 9;
+    popStage();
+    return 0;
+}
+
 void LauncherWindow::paintEvent(QPaintEvent *)
 {
     QPainter p(this);

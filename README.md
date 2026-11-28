@@ -28,7 +28,11 @@ KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linu
 </p>
 <p align="center">
   <img src="assets/screenshots/preview-panel.png" alt="Split detail preview panel" width="48%" />
+  <img src="assets/screenshots/preview-gallery.png" alt="Wallpaper gallery strip carousel" width="48%" />
+</p>
+<p align="center">
   <img src="assets/screenshots/preview-web.png" alt="Web search suggestions" width="48%" />
+  <img src="assets/screenshots/preview-loading.png" alt="Smooth search loading indicator" width="48%" />
 </p>
 
 <details>

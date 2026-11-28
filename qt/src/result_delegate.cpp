@@ -130,10 +130,29 @@ void ResultDelegate::paintMathCard(QPainter *p, const QRect &rect, const KiteRes
     p->setPen(KiteTheme::withAlpha(m_theme.text, 0.08));
     p->drawLine(midX, card.top() + 12, midX, card.bottom() - 12);
 
-    const int sepPos = item.subtitle.indexOf(QStringLiteral(" ≈ "));
-    const QString expr = sepPos >= 0 ? item.subtitle.left(sepPos) : item.subtitle;
-    const QString approx = sepPos >= 0 ? item.subtitle.mid(sepPos + 3) : QString();
-    const QString rightCap = !approx.isEmpty() ? (QStringLiteral("≈ ") + approx) : QStringLiteral("Answer");
+    QString expr = item.subtitle;
+    QString approx;
+    QString ans = item.title;
+    QString rightCap = QStringLiteral("Answer");
+
+    const int approxPos = item.subtitle.indexOf(QStringLiteral(" ≈ "));
+    const int dotPos = item.subtitle.indexOf(QStringLiteral(" · "));
+    if (approxPos >= 0) {
+        expr = item.subtitle.left(approxPos);
+        approx = item.subtitle.mid(approxPos + 3);
+        if (!approx.isEmpty()) rightCap = QStringLiteral("≈ ") + approx;
+    } else if (dotPos >= 0) {
+        approx = item.subtitle.left(dotPos).trimmed();
+        expr = item.subtitle.mid(dotPos + 3).trimmed();
+        if (!approx.isEmpty()) {
+            if (ans == expr) {
+                ans = approx;
+                rightCap = QStringLiteral("Exact: ") + item.title;
+            } else {
+                rightCap = QStringLiteral("≈ ") + approx;
+            }
+        }
+    }
 
     const QRect leftCol(card.left() + 14, card.top() + 16, card.width() / 2 - 28, card.height() - 32);
     const QRect rightCol(midX + 14, card.top() + 16, card.width() / 2 - 28, card.height() - 32);
@@ -146,7 +165,7 @@ void ResultDelegate::paintMathCard(QPainter *p, const QRect &rect, const KiteRes
 
     const QFont ansFont = KiteTheme::pixelFont(m_theme.resFontFamily, 24, QFont::DemiBold);
     p->setFont(ansFont);
-    const QString ansElided = QFontMetrics(ansFont).elidedText(item.title, Qt::ElideRight, rightCol.width());
+    const QString ansElided = QFontMetrics(ansFont).elidedText(ans, Qt::ElideRight, rightCol.width());
     p->drawText(rightCol.adjusted(0, 8, 0, -26), Qt::AlignCenter, ansElided);
 
     auto drawPill = [&](const QRect &area, const QString &label) {

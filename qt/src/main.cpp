@@ -121,6 +121,10 @@ int main(int argc, char *argv[])
     if (args.contains(QStringLiteral("--self-test"))) {
         return win.runSelfTest();
     }
+    if (const int capIdx = args.indexOf(QStringLiteral("--capture-screenshots"));
+        capIdx >= 0 && capIdx + 1 < args.size()) {
+        return win.captureScreenshots(args.at(capIdx + 1));
+    }
     if (!dmenuMode) {
         if (args.contains(QStringLiteral("--test-action-menu"))) {
             QTimer::singleShot(250, &win, &LauncherWindow::openTestActionMenu);

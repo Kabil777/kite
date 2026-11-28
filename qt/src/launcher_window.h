@@ -45,6 +45,7 @@ public:
     void openTestClipFilter();
     void openTestHowto(const QString &pluginId);
     int runSelfTest();
+    int captureScreenshots(const QString &outDir);
 
 protected:
     bool eventFilter(QObject *obj, QEvent *ev) override;
