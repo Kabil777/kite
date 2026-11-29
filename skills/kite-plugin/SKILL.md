@@ -12,7 +12,7 @@ description: >-
 compatibility: "Requires `kite` CLI and at least one toolchain (`go`, `rustc`/`cargo`, `zig`, or `python3`)."
 metadata:
   author: "Kabil777"
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # KITE Plugin Authoring & CLI Packaging
@@ -31,18 +31,18 @@ Build KITE API v2 plugins that compile cleanly, render natively with intentional
    kite sdk install <lang>   # or `kite sdk install all`
    ```
 
-2. **Consult the user on UI needs, suggest a layout, and give user control.**
-   Never pick a layout, split preview, or node tree blindly. Before writing handlers, ask the user (via `ask_user` / multiple-choice or direct questions) and suggest the best-fitting layout for their workflow while offering clear alternatives:
-   - **Suggest & confirm primary view layout:**
-     - **`list`** (full-width rows + `filters` + `Ctrl+K` `actions`) — best for fast scannable items, key-value diagnostics, commands, or filtered records.
-     - **`list_detail`** (40% left list + 60% right `DetailPanel`) — suggest only when items need multi-line JSON/logs/diffs/image previews; never force `list_detail` on empty/single-row screens.
-     - **`view.nodes`** (full-width form/dashboard) — best for multi-field inputs (e.g. token + secret forms) or focused card layouts.
-     - **`grid` / `strip`** — best for visual media thumbnails with `selection_style` (`"zoom"` | `"border"` | `"fill"`).
-   - **Ask about chrome, landing state, and interactions:**
-     - What should appear when the search input is empty (clean placeholder vs quick actions vs direct `form`)?
-     - Should secondary actions live in `Ctrl+K` (`view.actions`) and category tabs in `Ctrl+F` (`catalog.filters`) instead of cluttering the main list?
-     - If `Command + Inline` is enabled, should pressing `Enter` on the inline card copy a value or open the full plugin stage?
-   - **Expose UI controls to the user:** Ask whether the user wants runtime UI settings in `plugin.json` `"configuration"` + `config.yaml` (e.g. layout switcher `list` vs `list_detail`, compact vs detailed rows, inline `Enter` action, hiding/showing chrome) so they have full control over the UI from **Plugin marketplace → Settings** or `~/.config/kite/config.yaml`. If the user specifies custom row formats, badges, or components, follow their layout exactly.
+2. **Consult the user on UI needs, suggest layout + component placement, and give user control.**
+   Never pick a layout, split preview, button bar, or node tree blindly. Before writing handlers, ask the user (via `ask_user` / multiple-choice or direct questions) and propose concrete defaults for:
+   - **Primary view layout** (explain trade-offs and offer alternatives):
+     - **`list`** — full-width scannable rows + `filters` (`Ctrl+F`) + `Ctrl+K` `actions`.
+     - **`list_detail`** — 40% left list (`<= 30` chars/row) + 60% right `DetailPanel` (`result.preview`); suggest only when items need multi-line JSON/logs/images (never for empty/1-row landing screens).
+     - **`view.nodes`** — full-width `Header → Body → Bottom Actions` interactive view or `form` card.
+     - **`grid` / `strip`** — thumbnail gallery with `selection_style` (`"zoom"` | `"border"` | `"fill"`).
+   - **Component placement & landing behavior:**
+     - Where primary/secondary actions live: **bottom action bar** (`row` of buttons at the bottom, or `form.submit_text`), **`Ctrl+K` Action Palette** (`view.actions`), or direct row `Enter` action.
+     - What the empty landing state shows (`clean placeholder` vs `quick action rows` vs `direct form`).
+     - Inline `Enter` action (if `Command + Inline`): copy primary result vs open the full plugin stage.
+   - **Expose UI controls to the user:** Ask which UI options should be customizable in `plugin.json` `"configuration"` + `config.yaml` (`layout_mode`, compact vs detailed labels, showing/hiding raw sections or hints, card sizing) so the user keeps full control from **Plugin marketplace → Settings** or `config.yaml`. Follow any explicit placement, badge, or layout instructions the user gives.
 
 3. **Scaffold the plugin.**
    Use `kite sdk new` instead of writing boilerplate by hand:
@@ -73,7 +73,8 @@ Build KITE API v2 plugins that compile cleanly, render natively with intentional
    Read [references/ui-design.md](references/ui-design.md) and [references/protocol-v2.md](references/protocol-v2.md) for component-selection rules, layout trade-offs, and exact `Result`/`Node` parameters.
    - Write one JSON object per line to `stdout` and flush after every response; send diagnostics only to `stderr`.
    - **Respect `Result` row rules:** KITE defaults to `results.layout: inline`, which hides `subtitle` on standard rows—keep primary info in `title` (`<= 30` chars in `list_detail`) + short `tag`. **Only** set `expression` on genuine `input → answer` calc/conversion cards (never on non-math summaries, or `paintMathCard` clips into a 2-column `"Question → Answer"` card).
-   - **Use `Node` primitives accurately:** keep `row` compact (`type_label` pills + short `label`); put `shortcut_hint` on its own row or at the end of a `row` (it appends a stretch); use at most one `markdown` node per preview (`minHeight: 140–200px`); never return error strings/toasts from `"op": "inline"` (return `results: []` on non-matching/incomplete inline text).
+   - **Follow strict 3-zone placement (`Header → Body → Bottom Actions`):** Put status `type_label` pills (1–2 words only) in **one** header row; put main content/metadata/`form` in the middle; place all `button`s in a **single bottom `row`** (or `form.props.submit_text`)—never scatter buttons/pills at the top above a `form` or between labels, never use `type_label` for shortcuts like `"Esc to go back"`, and never put bare `shortcut_hint("Enter")` pills when KITE's `FooterBar` already displays the primary action.
+   - **Use `Node` primitives accurately:** `label` for crisp metadata, max **1** `markdown` block (`minHeight: 140–200px`) for multi-line JSON/code, `shortcut_hint` only at the end of a bottom row after text (since it appends a stretch), and silent `results: []` on incomplete/invalid `"op": "inline"` input.
    - **Centered errors + `HOWTO.md` hint:** on Command-stage `search` errors (missing CLI/daemon/bad input), return `{"status": "error", "results": [], "error": "<clear cause>. Press Ctrl+? to view HOWTO."}` (omitting `catalog.empty`). For `event`/form failures, return `form` with `props.error` (preserving `inputs`) or an error `toast`.
    - Never pass secrets via process `argv`; use `password: true` on secret `text_input` nodes and pass values via `stdin`/env/files.
 

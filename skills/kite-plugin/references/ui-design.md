@@ -1,88 +1,101 @@
 # KITE Plugin UI Design & Component Principles
 
-KITE renders all plugin UI natively inside a crisp, desktop-neutral Qt6 frame (`750x520` default window). Good KITE plugins feel **focused, scannable, and keyboard-first**—never cramped, noisy, or overloaded with redundant widgets.
+KITE renders all plugin UI natively inside a crisp Qt6 frame (`750x520` default window). Good KITE plugins look **structured, intentional, and uncluttered**—with clear visual hierarchy (`Header → Body → Bottom Actions`), clean alignment, and zero redundant hints or misused widgets.
 
 ---
 
-## 1. Know KITE's Exact Renderer Constraints First
+## 1. Know KITE's Exact Renderer Behavior First
 
-Before picking a layout or component, account for how `kite-shell` renders items:
+Before choosing a layout or `Node` type, account for how `kite-shell` renders every element:
 
 1. **Default `results.layout` is `"inline"` (1-line rows):**
-   - In standard `"list"` and `"list_detail"` rows, `ResultDelegate::paintStandardRow` renders **only `icon/glyph` + `title` + `tag` (`subtitle` is hidden unless the user configures `results.layout: stacked`)**.
-   - **Rule:** Put essential identifying info in `title` concisely (e.g. `exp · 2026-12-01 (in 2h)`), NOT `title: "exp"` with the value hidden inside `subtitle`!
+   - In `"list"` and `"list_detail"` rows, `ResultDelegate::paintStandardRow` renders **only `icon/glyph` + `title` + `tag` (`subtitle` is hidden unless the user sets `results.layout: stacked`)**.
+   - **Rule:** Put essential identifying info concisely in `title` (e.g. `exp · 2026-12-01 (in 2h)`), NOT `title: "exp"` with the value hidden inside `subtitle`.
 2. **`expression` triggers KITE's `122px` Math/Conversion Card:**
-   - Setting non-empty `expression` on a `"copy"` result triggers `paintMathCard`: a 122px split card (`subtitle` on the left labeled `"Question"` → `→` arrow → `title` in 24px font on the right labeled `"Answer"`).
-   - **When to use `expression`:** ONLY for genuine `input → output` calculations or conversions (e.g. `10$ to inr → ₹929.80`, `25 * 4 → 100`, `1732761600 → 2024-11-28 UTC`) where the right side is a short copyable answer.
-   - **When NOT to use `expression`:** Do NOT set `expression` on diagnostics, summaries, multi-field tokens, or long status strings—they clip awkwardly inside the 24px `"Answer"` column. Leave `expression` empty so KITE renders a clean standard row.
-3. **`list_detail` narrows the list to 40% (~290px):**
-   - The left pane only gets ~40% of `window.width`. Long titles (`> ~28–32` chars) get elided (`…`), especially when a `tag` is present.
-   - `result.preview` inside `list_detail` renders inside compact `NodeView` (`12px/10px` padding, `DetailPanel` metadata footer hidden).
+   - Non-empty `expression` on a `"copy"` result triggers `paintMathCard`: a 122px split card (`subtitle` on the left labeled `"Question"` → `→` arrow → `title` in 24px font on the right labeled `"Answer"`).
+   - **Use `expression` ONLY** for genuine `input → output` calculations/conversions (`10$ to inr → ₹929.80`, `25 * 4 → 100`). Never set `expression` on summaries, token headers, or status text.
+3. **`list_detail` narrows the left list to 40% (~290px):**
+   - Long titles (`> ~28–32` chars) elide (`…`). Keep left-hand titles short, and render `result.preview` inside compact `NodeView` (`12px/10px` padding; `DetailPanel` metadata footer is hidden).
+4. **KITE already renders a native bottom `FooterBar` (`Enter` + `Ctrl+K Actions` + `Esc Back`):**
+   - Do **not** add fake `"Esc to go back"` badges or bare `shortcut_hint("Enter")` pills onto every preview/form—they duplicate the host footer bar and clutter the canvas.
 
 ---
 
-## 2. When to Choose Which View Layout
+## 2. Visual Anatomy & Component Placement (`Header → Body → Bottom`)
 
-Suggest and use the **simplest layout** that fits the data:
+Inside `view.nodes` and structured `result.preview`, `NodeView` stacks widgets top-to-bottom and pushes content upward (`addStretch(1)` at the bottom of the root `QVBoxLayout`). **Never scatter buttons, badges, or labels randomly in the middle or top.** Follow this strict 3-zone structure:
 
-| Layout (`view.catalog.layout` / `view.nodes`) | Best For | Avoid When |
+```text
+┌───────────────────────────────────────────────────────────┐
+│  1. HEADER ZONE (Top)                                     │
+│     • Short title / heading OR compact 1-row pill group   │
+│     • Max 2–3 short status pills (no instructions)        │
+├───────────────────────────────────────────────────────────┤
+│  2. BODY ZONE (Middle)                                    │
+│     • Main metadata labels OR 1 focused markdown/code     │
+│     • OR a self-contained form / input controls           │
+├───────────────────────────────────────────────────────────┤
+│  3. ACTION / FOOTER ZONE (Bottom ONLY)                    │
+│     • Bottom-right action buttons: [Secondary] [Primary]  │
+│     • OR 1 concise bottom hint row (only if non-obvious)  │
+└───────────────────────────────────────────────────────────┘
+```
+
+### Placement Rules (Critical)
+- **Buttons ALWAYS belong at the bottom:**
+  - Group action buttons in a **single `row` at the very bottom** of the `column` / `view.nodes` (primary CTA last, e.g. `[Back/Clear, Apply/Verify]`). `NodeView` automatically right-aligns button rows (`align: "right"` default when all children are buttons).
+  - Inside a `form`, **do not** add another submit button—use `form.props.submit_text`, which KITE automatically places at the bottom-right of the bordered card.
+  - **Never** place buttons at the top, between metadata labels, or inside list previews when `Enter` (`Copy` / `Activate`) or `Ctrl+K` (`view.actions`) already executes the action.
+- **Labels and Pills belong in clear zones—not floating everywhere:**
+  - Put status badges (`HS256`, `VALID`, `ACTIVE`) in **one** header `row` (`[type_label, type_label]`, left-aligned cleanly—`NodeView` automatically keeps non-expanding badge rows compact on the left).
+  - **Never** float orphaned pills above a `form` card (`"Token alg: HS256"`, `"Esc to go back"` above the card). Put form context inside `form.props.title` and `form.props.description`.
+  - Keep metadata lines tidy: prefer `label` (`"Issued: 2026-11-29 UTC (2m ago)"`) over mixing multi-line raw dumps with badges and shortcut pills.
+  - Put multi-line JSON/code/tokens inside **one** `markdown` block (```json``` fence), NOT raw unformatted strings packed into `label`.
+- **Keyboard hints (`shortcut_hint`) go at the bottom or are omitted:**
+  - `shortcut_hint` appends a trailing stretch (`addStretch(1)`). Always put `shortcut_hint` **at the end** of a bottom `row` after a short `label` (`[label("Verify signature"), shortcut_hint("Ctrl+Shift+V")]`) or on its own bottom line.
+  - Never put bare `shortcut_hint("Enter")` alone with no text—KITE's `FooterBar` already shows the primary `Enter` action.
+
+---
+
+## 3. Exact Component Rendering Guide (`Node` Behavior in Qt6)
+
+| Component | How Qt6 Renders It | Proper Use | Improper Use (Avoid) |
+| --- | --- | --- | --- |
+| **`column`** | `QVBoxLayout` (`spacing: 8` preview, `10–12` `view.nodes`), `0` inner margins | Vertical grouping of Header / Body / Bottom Action zones | Deeply nested empty columns or single-child wrappers |
+| **`row`** | `QHBoxLayout`. **All-button rows** auto-right-align; **badge/label rows** auto-left-align; `align: "left" \| "right" \| "stretch"` overrides | `[type_label, type_label]` in Header, `[Secondary, Primary]` `button`s at Bottom, or `[label, shortcut_hint]` at Bottom | Mixing wrapping paragraphs + badges + buttons in one `row`; placing a `label` *after* `shortcut_hint` |
+| **`type_label`** | `11px` rounded pill badge (`QSizePolicy::Maximum`) | **1–2 word** status/type tag (`VALID`, `EXPIRED`, `HS256`, `TCP`) | Putting sentences or hints (`"Esc to go back"`) inside pills |
+| **`label`** | Plain `13px` `QLabel` (`wrap: true` by default) | Crisp 1–2 line summary/field values (`"Subject: alice"`, `"Issued: 2m ago"`) | Dumping raw formatted JSON, multi-line secrets, or huge Base64 strings without truncation or markdown framing |
+| **`markdown`** | `QTextBrowser` with **`minHeight: 140px` (`preview`) / `200px` (`view.nodes`)** and internal scrollbar | **Max 1** focused block for formatted JSON/code snippets, tabular/structured text, or rich inspection | Using `markdown` just to show 1–2 lines of plain text, or stacking 2+ `markdown` widgets (causes nested scrolling) |
+| **`button`** | `QPushButton` (`primary` uses accent fill, `danger` red tint, `secondary` subtle border) | Bottom-right action bar (`view.nodes` footer), max 1 `primary` + 1 optional `secondary`/`danger` | Placing buttons above content, mid-form, or inside `result.preview` instead of `Ctrl+K` actions / `Enter` |
+| **`form`** | Rounded bordered card (`#kiteNodeForm`) with `title`, `description`, red inline `error` banner, children, and bottom-right accent submit button | Multi-input workflows (login, signature verification, create entry); re-return with `props.error` + preserved `inputs` | Floating badges above `form`, or duplicating `form.props.submit_text` with an extra `button` child |
+| **`shortcut_hint`** | Bordered keycap pills split on `"+"` (`Ctrl`, `Shift`, `V`) + trailing stretch | Bottom row after a descriptive `label` for secondary `Ctrl+K` / stage shortcuts | Placing alone (`"Enter"`) with no label, placing before a label, or using `type_label` for shortcuts |
+| **`text_input`** | `34px` single-line `QLineEdit` (`Enter` submits enclosing `form`; strips newlines on paste) | Short inputs, passwords/secrets (`password: true`), whitespace-tolerant PEM keys | Multi-line prose editing; omitting `password: true` for secrets/keys |
+| **`select` / `list`** | `34px` `QComboBox` / `120px` `QListWidget` | Fixed small enums (`select`) or scrollable picker (`list`) inside `view.nodes` | Giant dropdowns (`> 12` options) where root `list` search works better |
+| **`image_preview`** | Scaled `QPixmap` (`360x240` preview / `560x320` `view.nodes`) + centered `alt` caption | Local image inspection | Remote URLs (expects local absolute file paths) |
+
+---
+
+## 4. Choosing the Right Overall Layout
+
+| Layout | Best For | Avoid When |
 | --- | --- | --- |
-| **`"list"`** (default) | Commands, hosts, bookmarks, concise key-value diagnostics, quick pickers | Items require large multi-line JSON/logs/images to be understood |
-| **`"list_detail"`** | Inspecting multi-line previews (pods, diffs, decoded JSON, notes, git commits) alongside a short left-hand selector list | Rows already fit on one line, OR landing/empty states with only 1 instruction row (don't render a 40/60 split screen for a single placeholder row!) |
-| **`view.nodes` (no list)** | Interactive forms (login, verify signature, create secret), structured result dashboards, focused summary views | Browsing/filtering many searchable records |
-| **`"grid"` / `"strip"`** | Image/wallpaper/media galleries with local thumbnail paths (`keywords: "/abs/path"`) | Text-heavy records without visual thumbnails |
+| **`"list"`** | Fast scanning of commands, key-value claims, hosts, files; full ~730px width | Items require multi-line JSON, diffs, or images to interpret |
+| **`"list_detail"`** | Inspecting rich multi-line previews (`result.preview`) next to a short selector list (≤30 chars/row) | Landing states with 1 instruction row, or simple 1-line records |
+| **`view.nodes`** | Dedicated forms (`form`), structured dashboards, or single-object inspectors where list selection isn't needed | Searching/filtering many records |
+| **`"grid"` / `"strip"`** | Local image/media galleries (`keywords: "/abs/path"`) with `"zoom"` / `"border"` / `"fill"` | Text records |
 
-### Better Combinations
-- **Filters instead of mixed-category clutter (`catalog.filters`):** If a view mixes sections (e.g. Claims vs Header vs Actions), expose clean tabs via `filters` (`/` or `Ctrl+F`), e.g. `["All", "Claims", "Header", "Raw"]`, rather than jamming `"Copy X"` buttons, summary rows, and raw data into one noisy list.
-- **Secondary actions belong in `view.actions` (`Ctrl+K`):** Put secondary operations (`Verify Signature…`, `Copy Header JSON`, `Copy Raw Token`, `Refresh`) in `view.actions` (`Ctrl+K` Action Palette) rather than adding redundant `"Copy …"` rows into the main list.
-- **Sub-stages for forms (`push: true`):** Keep inspection clean and open multi-field input workflows (`Verify Signature…`) via `"kind": "activate"` with `"push": true` so `Esc` pops cleanly back to the inspected view without losing the query.
-
----
-
-## 3. Component-by-Component `Node` Rules
-
-### Containers (`column`, `row`, `form`)
-- **`row`:** Only use for horizontal micro-groups: **1–3 `type_label` pills**, **`icon` + short `label`**, or **2 compact buttons**. Never stuff long wrapping text or multiple wide widgets inside a `row`.
-- **`column`:** Primary vertical stack (`spacing: 8` in previews, `10–12` in `view.nodes`).
-- **`form`:** Built-in card container with `title`, `description`, `error`, and `submit_text`.
-  - Use **`props.error`** to report validation/verification errors *inline inside the form* while preserving the user's current `inputs` values!
-  - Prefer `form` for multi-field submit actions so pressing `Enter` inside any `text_input` submits cleanly.
-
-### Display Nodes (`label`, `type_label`, `markdown`, `icon`, `image_preview`, `shortcut_hint`)
-- **`type_label`:** Compact `11px` pill badge (`VALID`, `EXPIRED`, `HS256`, `Running`). Keep text **1–2 short words**. Never put sentences in `type_label`.
-- **`label`:** Plain crisp text (`wrap: true` for descriptions, `wrap: false` next to badges). Great for clean single-line metadata values without heavy scrollboxes.
-- **`markdown`:** Renders a `QTextBrowser` with **`minHeight: 140px` in `preview` and `200px` in `view.nodes`**.
-  - Use **at most ONE** `markdown` node per preview/view (ideal for formatted JSON/code blocks or `HOWTO`-style sections).
-  - Do NOT combine multiple `markdown` blocks or surround a tall `markdown` block with extra cramped containers—doing so produces awkward nested scroll regions.
-  - Do NOT repeat identical boilerplate help lines (`Press Enter to copy...`) inside every row's preview; keep previews focused on data.
-- **`shortcut_hint`:** ⚠️ **Internal layout warning:** `NodeView` appends a horizontal stretch (`addStretch(1)`) inside `shortcut_hint`'s `HBoxLayout`.
-  - Always place `shortcut_hint` **at the end of a `row`** or **on its own line**—NEVER place a `label` *after* `shortcut_hint` inside the same `row`, or the trailing stretch will push the label away cleanly off-alignment.
-- **`image_preview`:** Clamped to `360x240` (`preview`) / `560x320` (`view.nodes`). Use `alt` for caption/fallback when missing.
-
-### Input Nodes (`text_input`, `select`, `list`, `button`)
-- **`text_input`:** Single-line `QLineEdit` (`Enter` submits the enclosing `form`).
-  - **Password/secrets:** Always set `"password": true` for secrets, tokens, API keys, and passphrases.
-  - **Multi-line paste caveat:** Single-line `QLineEdit` strips newlines from pasted PEM keys/certs. Either accept whitespace-normalized keys in backend code and mention it briefly, or split short structured inputs.
-- **`select`:** Best for fixed small enums (`2–10` items, e.g., algorithm override, environment, region).
-- **`list`:** Scrollable chooser (`minHeight: 120px`) inside a `view.nodes` dashboard when users pick among options before pressing a button.
-- **`button`:** Use `"variant": "primary"` for the single main CTA, `"danger"` for destructive actions, and `"secondary"` for helper actions.
+### Keep Lists Clean With Filters & Action Palette
+- **`catalog.filters` (`Ctrl+F` / `/`):** Split categories (`["All", "Claims", "Header", "Raw"]`) into filter tabs instead of crowding everything into one huge list.
+- **`view.actions` (`Ctrl+K`):** Put secondary operations (`Verify Signature…`, `Copy Header JSON`, `Copy Raw`, `Refresh`) into the Action Palette instead of cluttering the list with extra `"Copy …"` rows.
+- **Landing / empty query state:** Never render a 40/60 `list_detail` split for a single placeholder row. Use clean `"list"` with 1–2 immediate actions (or direct `view.nodes` form/empty hint).
+- **Inline root search (`"op": "inline"`):** Return **1 concise row** (or `[]` quietly—never error cards/toasts). Let users configure whether `Enter` copies a value or opens the full stage.
 
 ---
 
-## 4. Inline Root-Search Card Rules (`"op": "inline"`)
+## 5. Give Users Full Control Over UI (`configuration` + `config.yaml`)
 
-When a plugin supports `"command+inline"`:
-- Return **1 concise, high-signal row** (at most 2–3 if directly comparable).
-- **Never emit `error` strings or error toasts from `"op": "inline"`.** On incomplete, malformed, or non-matching root text, return `{"status": "ok", "results": []}` quietly so normal root search and other plugins aren't disrupted.
-- Set `action` (`kind: "copy"` for immediate value copy, or `kind: "activate"` / `push: true` if pressing `Enter` should open the full plugin stage!). Notice: opening the rich stage on `Enter` is often much better than copying raw JSON when the user wants full inspection! Let the user choose this default.
-
----
-
-## 5. Give Users Full UI Control (`configuration` + `config.yaml`)
-
-Never lock users into one rigid presentation when preferences vary. Expose sensible UI options in `plugin.json` `"configuration"` + `config.yaml` (rendered automatically in **Plugin marketplace → Settings**):
-
-- **Layout choice (`select`):** e.g. `layout_mode` (`"list"` vs `"list_detail"` vs `"cards"`)
-- **Row density / labels (`boolean` / `select`):** e.g. show raw timestamps vs relative deltas, compact vs verbose titles
-- **Default `Enter` behavior (`select`):** e.g. on inline root match: `"inspect"` (open full plugin stage) vs `"copy_payload"` / `"copy_summary"`
-- **Chrome visibility / sizing (`boolean` / `number`):** e.g. card size or showing helper hints
+Expose layout and display preferences in `plugin.json` `"configuration"` + `config.yaml` (**Plugin marketplace → Settings**):
+- **`layout_mode` (`select`):** e.g. `["list_detail", "list"]` (or `"cards"`)
+- **Row / detail density (`select` / `boolean`):** e.g. timestamp format, raw segments visibility, preview verbosity
+- **Inline `Enter` behavior (`select`):** e.g. `"open_stage"` vs `"copy_value"`
+- **Chrome toggles (`boolean`):** hide helper hints / adjust strip or grid card size

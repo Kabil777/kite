@@ -169,7 +169,7 @@ Layout padding note: `view.nodes` renders in full `NodeView` (`padX: 24`, `padY:
 | `type` | `props` Parameters (`name: type = default` & constraints) | Emitted Events (`events` key → payload) |
 | --- | --- | --- |
 | `column` | `spacing: int = 8` (clamped `0..48` px); uses `children: Node[]` | — (`VBox`, propagates enclosing `form` `id`) |
-| `row` | `spacing: int = 8` (clamped `0..48` px); uses `children: Node[]` | — (`HBox`, propagates enclosing `form` `id`) |
+| `row` | `spacing: int = 8` (`0..48` px), `align: "left" \| "right" \| "stretch"` (auto-`right` for all-`button` rows, auto-`left` for compact badge/label rows); uses `children: Node[]` | — (`HBox`, propagates enclosing `form` `id`) |
 | `form` | `title: string = ""`, `description: string = ""`, `error: string = ""`, `submit_text: string = "Submit"`; uses `children: Node[]` | `{"submit": {}}` → `event: "submit"`, `result_id: form.id`, `inputs: {id: value}` |
 | `label` | `text: string = ""`, `wrap: bool = true` | — |
 | `type_label` | `text: string = ""` (11px DemiBold badge pill) | — |

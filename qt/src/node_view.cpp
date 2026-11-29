@@ -135,16 +135,39 @@ QWidget *NodeView::buildNode(const QJsonObject &node, const QString &formId, QWi
         auto *wrap = new QWidget(parent);
         wrap->setAttribute(Qt::WA_TranslucentBackground);
         const int sp = std::clamp(props.value(QStringLiteral("spacing")).toInt(8), 0, 48);
-        QBoxLayout *lay = (type == QLatin1String("row"))
+        const bool isRow = (type == QLatin1String("row"));
+        QBoxLayout *lay = isRow
             ? static_cast<QBoxLayout *>(new QHBoxLayout(wrap))
             : static_cast<QBoxLayout *>(new QVBoxLayout(wrap));
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(sp);
+
+        bool allButtons = !children.isEmpty();
+        bool hasExpanding = false;
+        for (const auto &ch : children) {
+            if (!ch.isObject()) continue;
+            const QString ct = ch.toObject().value(QStringLiteral("type")).toString();
+            if (ct != QLatin1String("button")) {
+                allButtons = false;
+            }
+            if (ct == QLatin1String("text_input") || ct == QLatin1String("select")
+                || ct == QLatin1String("list") || ct == QLatin1String("markdown")
+                || ct == QLatin1String("shortcut_hint") || ct == QLatin1String("row")) {
+                hasExpanding = true;
+            }
+        }
+        const QString align = props.value(QStringLiteral("align")).toString();
+        if (isRow && (align == QLatin1String("right") || (align.isEmpty() && allButtons))) {
+            lay->addStretch(1);
+        }
         for (const auto &ch : children) {
             if (!ch.isObject()) continue;
             if (QWidget *w = buildNode(ch.toObject(), formId, wrap)) {
                 lay->addWidget(w);
             }
+        }
+        if (isRow && (align == QLatin1String("left") || (align.isEmpty() && !allButtons && !hasExpanding))) {
+            lay->addStretch(1);
         }
         return wrap;
     }
