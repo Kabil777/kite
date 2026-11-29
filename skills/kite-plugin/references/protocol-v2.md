@@ -154,6 +154,8 @@ Plugins **cannot** override outer window chrome or theme palette; users configur
 
 ## 5. `Node` Types, Parameter Values & Events (`view.nodes` & `result.preview`)
 
+See [ui-design.md](ui-design.md) for when to choose `list` vs `list_detail` vs `view.nodes`, `expression` card caveats, `shortcut_hint` stretch alignment, and exposing user-controlled layout settings.
+
 Every `Node` object accepts:
 - `type` (`string`, required)
 - `id` (`string`, required, `1..128` chars) — input nodes report their values keyed by `id` in `event.inputs` (`map<string, string>`)

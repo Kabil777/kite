@@ -12,16 +12,17 @@ description: >-
 compatibility: "Requires `kite` CLI and at least one toolchain (`go`, `rustc`/`cargo`, `zig`, or `python3`)."
 metadata:
   author: "Kabil777"
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # KITE Plugin Authoring & CLI Packaging
 
-Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`, and install/update seamlessly through `kite plugin` and `kite source`.
+Build KITE API v2 plugins that compile cleanly, render natively with intentional UI in `kite-shell`, and install/update seamlessly through `kite plugin` and `kite source`.
 
 ## Workflow
 
-1. **Check installed SDKs first.**
+1. **Check installed SDKs & read UI guidelines first.**
+   Read [references/ui-design.md](references/ui-design.md) and [references/protocol-v2.md](references/protocol-v2.md) before designing views. Check installed SDKs:
    ```sh
    kite sdk list
    ```
@@ -30,7 +31,20 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
    kite sdk install <lang>   # or `kite sdk install all`
    ```
 
-2. **Scaffold the plugin.**
+2. **Consult the user on UI needs, suggest a layout, and give user control.**
+   Never pick a layout, split preview, or node tree blindly. Before writing handlers, ask the user (via `ask_user` / multiple-choice or direct questions) and suggest the best-fitting layout for their workflow while offering clear alternatives:
+   - **Suggest & confirm primary view layout:**
+     - **`list`** (full-width rows + `filters` + `Ctrl+K` `actions`) — best for fast scannable items, key-value diagnostics, commands, or filtered records.
+     - **`list_detail`** (40% left list + 60% right `DetailPanel`) — suggest only when items need multi-line JSON/logs/diffs/image previews; never force `list_detail` on empty/single-row screens.
+     - **`view.nodes`** (full-width form/dashboard) — best for multi-field inputs (e.g. token + secret forms) or focused card layouts.
+     - **`grid` / `strip`** — best for visual media thumbnails with `selection_style` (`"zoom"` | `"border"` | `"fill"`).
+   - **Ask about chrome, landing state, and interactions:**
+     - What should appear when the search input is empty (clean placeholder vs quick actions vs direct `form`)?
+     - Should secondary actions live in `Ctrl+K` (`view.actions`) and category tabs in `Ctrl+F` (`catalog.filters`) instead of cluttering the main list?
+     - If `Command + Inline` is enabled, should pressing `Enter` on the inline card copy a value or open the full plugin stage?
+   - **Expose UI controls to the user:** Ask whether the user wants runtime UI settings in `plugin.json` `"configuration"` + `config.yaml` (e.g. layout switcher `list` vs `list_detail`, compact vs detailed rows, inline `Enter` action, hiding/showing chrome) so they have full control over the UI from **Plugin marketplace → Settings** or `~/.config/kite/config.yaml`. If the user specifies custom row formats, badges, or components, follow their layout exactly.
+
+3. **Scaffold the plugin.**
    Use `kite sdk new` instead of writing boilerplate by hand:
    ```sh
    kite sdk new <plugin-id> --lang <go|rust|zig|python> [--type <command|inline>] --with-catalog --with-git
@@ -39,7 +53,7 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
    - `--with-catalog` writes/updates `catalogue.json` (`"schema": 2` pointer `"."` for standalone repos or `"./plugins/<id>"` inside a `plugins/` monorepo).
    - `--with-git` creates `.gitignore` (ignoring compiled artifacts and `.kite-sdk`) and runs `git init`.
 
-3. **Verify required package files.**
+4. **Verify required package files.**
    Every distributable plugin directory should contain:
    - `plugin.json` — valid manifest (`id`, `name`, `version`, `api_version: 2`, `sdk` or `entrypoint`/`command`).
    - `config.yaml` — default `enabled: true` and default settings block matching `configuration` keys in `plugin.json`.
@@ -47,7 +61,7 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
    - `README.md` — overview, prerequisites, `kite plugin install` command, config options, and uninstall instructions.
    - Tests (e.g., `test/check_<id>.py`) mocking external CLIs/stores so tests never touch live user data.
 
-4. **Follow critical `plugin.json` rules.**
+5. **Follow critical `plugin.json` rules.**
    - **Compiled SDKs (`"sdk": "go" | "rust" | "zig"`):** omit `"entrypoint"`. `kite plugin install` compiles the source during staging into `~/.local/share/kite/bin/<id>`.
    - **Python SDK (`"sdk": "python"`):** omit `"entrypoint"` when using `__init__.py` (`python3 -m plugin_api`), or set `"entrypoint": ["python3", "plugin.py"]` for standalone scripts.
    - **Plugin type (`"plugin_type"` & `"inline"`):** plugins default to **`Command`** (`"command"`, opened via command palette, `prefix`, or `shortcut`). To also subscribe to root-search inline queries (**`Command + Inline`**), set `"plugin_type": "command+inline"` and declare `"inline": {enabled, priority, min_chars, debounce_ms, triggers: {require_digit, starts_with, contains_any, keywords, digit_with_any}}` (Python plugins can implement `def inline(query, host)` and return `calc_result(...)` / `Result(..., expression=...)`; Go/Rust/Zig `serve` callbacks receive `"op": "inline"` automatically).
@@ -55,15 +69,15 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
    - **Dependencies:** declare CLI tools under `"requires"`, Python packages under `"pip_requires"`, and optional distro package mappings under `"packages"` (`arch`, `debian`, `fedora`, `opensuse`) so `kite plugin install --install-deps` / `kite plugin deps <id> --install` can install them.
    - **No daemon management by plugins:** never install binaries, modify compositor/user configs, or auto-start/manage background daemons (such as `awww-daemon`) from a plugin. Background services must be started and managed by the **user**, and documented in `HOWTO.md` and `README.md`.
 
-5. **Implement the API v2 worker, error handling, and panel style cleanly.**
-   Read [references/protocol-v2.md](references/protocol-v2.md) for the exact NDJSON request/response contract, panel/surface styling (`catalog` options + host `config.yaml` constraints), `Result` kinds, and all `Node` parameter types/defaults/ranges.
+6. **Implement the API v2 worker and intentional UI components cleanly.**
+   Read [references/ui-design.md](references/ui-design.md) and [references/protocol-v2.md](references/protocol-v2.md) for component-selection rules, layout trade-offs, and exact `Result`/`Node` parameters.
    - Write one JSON object per line to `stdout` and flush after every response; send diagnostics only to `stderr`.
-   - Configure the stage panel style via `view.catalog`: choose `layout` (`"list"`, `"list_detail"`, `"grid"`, `"strip"`, `"emoji_grid"`), card sizing/spacing (`columns`, `card_width`, `card_height`, `spacing`), selection styling (`selection_style`: `"border"` | `"fill"` | `"zoom"`), chrome visibility (`show_search`, `show_footer`), and `filters`.
-   - **Centered errors + `HOWTO.md` hint:** when a required CLI tool, user daemon, or configuration is missing/failing during `search`, return `{"status": "error", "results": [], "error": "<clear cause>. Press Ctrl+? to view HOWTO."}` (omitting `catalog.empty` so the host renders `error` centered in the panel via `m_stageEmptyLbl`). For `event` failures, return an error `toast` (or a `view` with `results: []` and `catalog.empty` set) that states the cause and suggests pressing `Ctrl+?` to read `HOWTO.md`.
-   - Keep rows concise (title + subtitle + short `tag`); remember users with `results.layout: inline` only see `title` + `tag` in standard rows, and `list_detail` puts `result.preview` inside `NodeView` (compact mode, `DetailPanel`'s `Information` footer hidden).
-   - Never pass secrets via process `argv`; read/pass sensitive values via `stdin` or environment/files.
+   - **Respect `Result` row rules:** KITE defaults to `results.layout: inline`, which hides `subtitle` on standard rows—keep primary info in `title` (`<= 30` chars in `list_detail`) + short `tag`. **Only** set `expression` on genuine `input → answer` calc/conversion cards (never on non-math summaries, or `paintMathCard` clips into a 2-column `"Question → Answer"` card).
+   - **Use `Node` primitives accurately:** keep `row` compact (`type_label` pills + short `label`); put `shortcut_hint` on its own row or at the end of a `row` (it appends a stretch); use at most one `markdown` node per preview (`minHeight: 140–200px`); never return error strings/toasts from `"op": "inline"` (return `results: []` on non-matching/incomplete inline text).
+   - **Centered errors + `HOWTO.md` hint:** on Command-stage `search` errors (missing CLI/daemon/bad input), return `{"status": "error", "results": [], "error": "<clear cause>. Press Ctrl+? to view HOWTO."}` (omitting `catalog.empty`). For `event`/form failures, return `form` with `props.error` (preserving `inputs`) or an error `toast`.
+   - Never pass secrets via process `argv`; use `password: true` on secret `text_input` nodes and pass values via `stdin`/env/files.
 
-6. **Validate and install via `kite` CLI.**
+7. **Validate and install via `kite` CLI.**
    Run the bundled validator script against the plugin directory (and optionally its compiled binary or entrypoint):
    ```sh
    python3 scripts/verify_plugin.py <path-to-plugin-dir> [--run] [--inline] [--query "10$"]
@@ -77,7 +91,7 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
    kite plugin uninstall <plugin-id>
    ```
 
-7. **Publish for catalog or direct Git install.**
+8. **Publish for catalog or direct Git install.**
    Users can install the finished plugin directly via:
    - Local path: `kite plugin install ./path/to/<plugin-id> --build`
    - GitHub / subpath: `kite plugin install gh:<owner>/<repo>#plugins/<plugin-id>`
@@ -85,5 +99,6 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
 
 ## References
 
+- UI layout & component design principles: [references/ui-design.md](references/ui-design.md)
 - API v2 protocol, manifest fields, layouts, and `kite` CLI commands: [references/protocol-v2.md](references/protocol-v2.md)
 - Canonical repo docs (when working inside the KITE repo): `docs/PLUGIN_PROTOCOL.md`, `docs/kite-plugin-v2.schema.json`, `docs/cli-refrence.md`
