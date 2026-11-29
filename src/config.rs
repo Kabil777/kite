@@ -80,7 +80,7 @@ fn default_search_padding() -> i32 { 18 }
 fn default_search_font_family() -> String { default_mono_font_family() }
 fn default_search_font_size() -> i32 { 20 }
 fn default_search_placeholder() -> String { "Search for apps and commands…".to_string() }
-fn default_inline_timeout_ms() -> u64 { 250 }
+fn default_inline_timeout_ms() -> u64 { 800 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchInlineConfig {
@@ -1458,7 +1458,7 @@ mod tests {
         assert!(def.search.inline.enabled);
         assert_eq!(def.search.inline.provider, "");
         assert!(def.search.inline.priority.is_empty());
-        assert_eq!(def.search.inline.timeout_ms, 250);
+        assert_eq!(def.search.inline.timeout_ms, 800);
 
         let custom = load_config_from_str(Some(
             "search:\n  inline:\n    enabled: true\n    provider: calculator\n    priority:\n      - dev-calc\n      - calculator\n    timeout_ms: 150\n",

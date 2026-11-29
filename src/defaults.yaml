@@ -22,7 +22,7 @@ search:
     provider: ""
     # Optional: ordered precedence when multiple Command + Inline plugins match.
     priority: []
-    timeout_ms: 250
+    timeout_ms: 800
 results:
   row_height: 48
   # inline = title + description on one line; stacked = original two-line rows.

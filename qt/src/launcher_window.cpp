@@ -931,11 +931,11 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
                 }
             }
         }
-        refreshRootList(text);
         const QByteArray qUtf8 = text.toUtf8();
         if (!m_dmenuMode && kite_core_is_backend_query(m_core, qUtf8.constData())) {
-            m_rootEmptyLbl->setVisible(false);
+            m_rootQuery = text;
             m_pendingQuery = text;
+            m_rootEmptyLbl->setVisible(false);
             const QString trimmed = text.trimmed();
             if (trimmed.startsWith(QLatin1Char('?'))) {
                 m_debounceTimer->setInterval(90);
@@ -954,6 +954,7 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
                 }
             }
         } else {
+            refreshRootList(text);
             m_debounceTimer->stop();
             ++m_queryGen;
             m_searchBar->setLoading(false);
@@ -1077,7 +1078,12 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
             if (!ok) {
                 if (self->m_exOverlayActive) return;
                 const QString err = obj.value(QStringLiteral("error")).toString();
-                if (expectedPid.isEmpty()) return;
+                if (expectedPid.isEmpty()) {
+                    if (self->m_stages.isEmpty() && self->m_rootQuery == query) {
+                        self->refreshRootList(query);
+                    }
+                    return;
+                }
                 KiteSurfaceConfig errSurf;
                 if (!self->m_stages.isEmpty() && self->m_stages.last().pluginId == expectedPid) {
                     errSurf = self->m_stages.last().surface;
