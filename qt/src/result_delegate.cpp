@@ -54,7 +54,7 @@ QSize ResultDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelI
     if (item.isHeader) {
         return {0, 32};
     }
-    if ((item.actionType == QLatin1String("copy") || item.id == QLatin1String("math")) && !item.expression.isEmpty()) {
+    if (item.actionType == QLatin1String("copy") && !item.expression.isEmpty()) {
         return {0, 122};
     }
     if (item.actionType == QLatin1String("clip")) {
@@ -92,7 +92,7 @@ void ResultDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option
         return;
     }
 
-    if ((item.actionType == QLatin1String("copy") || item.id == QLatin1String("math")) && !item.expression.isEmpty()) {
+    if (item.actionType == QLatin1String("copy") && !item.expression.isEmpty()) {
         paintMathCard(painter, option.rect, item, selected, hovered);
         painter->restore();
         return;

@@ -562,10 +562,46 @@ fn validate_plugin_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScaffoldPluginType {
+    #[default]
+    Command,
+    CommandInline,
+}
+
+impl ScaffoldPluginType {
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::CommandInline => "command+inline",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Command => "Command",
+            Self::CommandInline => "Command + Inline",
+        }
+    }
+}
+
+/// Normalize a user-supplied `--type` flag for `kite sdk new`.
+pub fn normalize_plugin_type(raw: &str) -> Result<ScaffoldPluginType, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "command" | "cmd" | "standard" => Ok(ScaffoldPluginType::Command),
+        "inline" | "command+inline" | "both" => Ok(ScaffoldPluginType::CommandInline),
+        other => Err(format!(
+            "Unsupported plugin type '{}'. Expected: command, inline",
+            other
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScaffoldOptions {
     pub with_catalog: bool,
     pub with_git: bool,
+    pub plugin_type: ScaffoldPluginType,
 }
 
 fn write_or_update_catalog_json(
@@ -701,9 +737,23 @@ pub fn scaffold_plugin_in_with_options(
         "name": plugin_id,
         "version": "0.1.0",
         "sdk": norm,
+        "plugin_type": opts.plugin_type.as_slug(),
         "description": format!("KITE v2 plugin built with the {} SDK", norm),
         "api_version": 2
     });
+    if opts.plugin_type == ScaffoldPluginType::CommandInline {
+        manifest["inline"] = serde_json::json!({
+            "enabled": true,
+            "priority": 100,
+            "min_chars": 2,
+            "debounce_ms": 40,
+            "triggers": {
+                "contains_any": ["=", "$"],
+                "keywords": [],
+                "digit_with_any": []
+            }
+        });
+    }
     if !matches!(norm, "rust" | "go" | "zig") {
         manifest["entrypoint"] = entrypoint;
     }
@@ -713,8 +763,14 @@ pub fn scaffold_plugin_in_with_options(
     )
     .map_err(|e| e.to_string())?;
 
+    let is_inline = opts.plugin_type == ScaffoldPluginType::CommandInline;
     match norm {
         "rust" => {
+            let expr_line = if is_inline {
+                "            item.expression = Some(query.clone());\n"
+            } else {
+                ""
+            };
             fs::create_dir_all(target_dir.join("src")).map_err(|e| e.to_string())?;
             fs::write(
                 target_dir.join("Cargo.toml"),
@@ -728,13 +784,19 @@ pub fn scaffold_plugin_in_with_options(
             fs::write(
                 target_dir.join("src/main.rs"),
                 format!(
-                    "use kite_plugin::{{Catalog, EventOutcome, Layout, Node, ResultItem, View, serve}};\n\nfn main() {{\n    serve(\n        |query, _host| {{\n            let mut item = ResultItem::copy(\"hello\", format!(\"Hello from {id}: {{}}\", query), query);\n            item.preview = Some(Node::markdown(\"preview\", format!(\"# {id}\\n\\nQuery: `{{}}`\", query)));\n            View {{\n                catalog: Some(Catalog {{\n                    layout: Some(Layout::ListDetail),\n                    placeholder: Some(\"Type to search...\".to_string()),\n                    ..Default::default()\n                }}),\n                results: vec![item],\n                ..Default::default()\n            }}\n        }},\n        |_ev, _host| EventOutcome::Ok,\n    );\n}}\n",
-                    id = plugin_id
+                    "use kite_plugin::{{Catalog, EventOutcome, Layout, Node, ResultItem, View, serve}};\n\nfn main() {{\n    serve(\n        |query, _host| {{\n            let mut item = ResultItem::copy(\"hello\", format!(\"Hello from {id}: {{}}\", query), query.clone());\n{expr_line}            item.preview = Some(Node::markdown(\"preview\", format!(\"# {id}\\n\\nQuery: `{{}}`\", query)));\n            View {{\n                catalog: Some(Catalog {{\n                    layout: Some(Layout::ListDetail),\n                    placeholder: Some(\"Type to search...\".to_string()),\n                    ..Default::default()\n                }}),\n                results: vec![item],\n                ..Default::default()\n            }}\n        }},\n        |_ev, _host| EventOutcome::Ok,\n    );\n}}\n",
+                    id = plugin_id,
+                    expr_line = expr_line
                 ),
             )
             .map_err(|e| e.to_string())?;
         }
         "go" => {
+            let expr_line = if is_inline {
+                "\t\t\titem.Expression = query\n"
+            } else {
+                ""
+            };
             fs::write(
                 target_dir.join("go.mod"),
                 format!(
@@ -747,13 +809,19 @@ pub fn scaffold_plugin_in_with_options(
             fs::write(
                 target_dir.join("main.go"),
                 format!(
-                    "package main\n\nimport (\n\t\"fmt\"\n\tkite \"github.com/Kabil777/kite/sdk/go\"\n)\n\nfunc main() {{\n\tkite.Serve(\n\t\tfunc(query string, _ kite.Host) kite.View {{\n\t\t\titem := kite.CopyResult(\"hello\", fmt.Sprintf(\"Hello from {id}: %s\", query), query)\n\t\t\tpreview := kite.MarkdownNode(\"preview\", fmt.Sprintf(\"# {id}\\n\\nQuery: `%s`\", query))\n\t\t\titem.Preview = &preview\n\t\t\treturn kite.View{{\n\t\t\t\tCatalog: &kite.Catalog{{Layout: kite.LayoutListDetail, Placeholder: \"Type to search...\"}},\n\t\t\t\tResults: []kite.Result{{item}},\n\t\t\t}}\n\t\t}},\n\t\tnil,\n\t)\n}}\n",
-                    id = plugin_id
+                    "package main\n\nimport (\n\t\"fmt\"\n\tkite \"github.com/Kabil777/kite/sdk/go\"\n)\n\nfunc main() {{\n\tkite.Serve(\n\t\tfunc(query string, _ kite.Host) kite.View {{\n\t\t\titem := kite.CopyResult(\"hello\", fmt.Sprintf(\"Hello from {id}: %s\", query), query)\n{expr_line}\t\t\tpreview := kite.MarkdownNode(\"preview\", fmt.Sprintf(\"# {id}\\n\\nQuery: `%s`\", query))\n\t\t\titem.Preview = &preview\n\t\t\treturn kite.View{{\n\t\t\t\tCatalog: &kite.Catalog{{Layout: kite.LayoutListDetail, Placeholder: \"Type to search...\"}},\n\t\t\t\tResults: []kite.Result{{item}},\n\t\t\t}}\n\t\t}},\n\t\tnil,\n\t)\n}}\n",
+                    id = plugin_id,
+                    expr_line = expr_line
                 ),
             )
             .map_err(|e| e.to_string())?;
         }
         "zig" => {
+            let expr_line = if is_inline {
+                "    item.expression = query;\n"
+            } else {
+                ""
+            };
             let pkg_ident = plugin_id.replace('-', "_");
             let fp = zig_package_fingerprint(&pkg_ident);
             fs::create_dir_all(target_dir.join("src")).map_err(|e| e.to_string())?;
@@ -778,22 +846,28 @@ pub fn scaffold_plugin_in_with_options(
             fs::write(
                 target_dir.join("src/main.zig"),
                 format!(
-                    "const std = @import(\"std\");\nconst kite = @import(\"kite\");\n\nfn onSearch(alloc: std.mem.Allocator, query: []const u8, host: kite.Host) !kite.View {{\n    const title = try std.fmt.allocPrint(alloc, \"Hello from {id}: {{s}}\", .{{query}});\n    const md = try std.fmt.allocPrint(alloc, \"# {id}\\n\\nQuery: `{{s}}`\", .{{query}});\n    var item = try kite.copyResult(alloc, host.plugin_id, \"hello\", title, query);\n    item.preview = kite.markdownNode(\"preview\", md);\n    return .{{\n        .catalog = .{{ .layout = .list_detail, .placeholder = \"Type to search...\" }},\n        .results = try kite.dupeResults(alloc, &.{{item}}),\n    }};\n}}\n\npub fn main(init: std.process.Init) !void {{\n    try kite.serve(init, onSearch, null);\n}}\n",
-                    id = plugin_id
+                    "const std = @import(\"std\");\nconst kite = @import(\"kite\");\n\nfn onSearch(alloc: std.mem.Allocator, query: []const u8, host: kite.Host) !kite.View {{\n    const title = try std.fmt.allocPrint(alloc, \"Hello from {id}: {{s}}\", .{{query}});\n    const md = try std.fmt.allocPrint(alloc, \"# {id}\\n\\nQuery: `{{s}}`\", .{{query}});\n    var item = try kite.copyResult(alloc, host.plugin_id, \"hello\", title, query);\n{expr_line}    item.preview = kite.markdownNode(\"preview\", md);\n    return .{{\n        .catalog = .{{ .layout = .list_detail, .placeholder = \"Type to search...\" }},\n        .results = try kite.dupeResults(alloc, &.{{item}}),\n    }};\n}}\n\npub fn main(init: std.process.Init) !void {{\n    try kite.serve(init, onSearch, null);\n}}\n",
+                    id = plugin_id,
+                    expr_line = expr_line
                 ),
             )
             .map_err(|e| e.to_string())?;
         }
         "python" => {
-            fs::write(
-                target_dir.join("plugin.py"),
+            let py_src = if is_inline {
+                format!(
+                    "from pathlib import Path\nimport sys\n\nsys.path.insert(0, str(Path('{sdk}')))\nfrom plugin_api import Catalog, Node, Result, Action, View, calc_result, serve_stdio\n\n\ndef search(query: str, _host):\n    return View(\n        catalog=Catalog(layout='list_detail', placeholder='Type to search...'),\n        results=[\n            Result(\n                id='hello',\n                title=f'Hello from {id}: {{query}}',\n                action=Action(type='copy', value=query),\n                expression=query,\n                preview=Node(type='markdown', id='preview', props={{'text': f'# {id}\\n\\nQuery: `{{query}}`'}}),\n            )\n        ],\n    )\n\n\ndef inline(query: str, _host):\n    return View(results=[calc_result('inline', query, query, tag='{id}')])\n\n\nif __name__ == '__main__':\n    serve_stdio(search, plugin_id='{id}', inline_fn=inline)\n",
+                    sdk = sdk_str,
+                    id = plugin_id
+                )
+            } else {
                 format!(
                     "from pathlib import Path\nimport sys\n\nsys.path.insert(0, str(Path('{sdk}')))\nfrom plugin_api import Catalog, Node, Result, Action, View, serve_stdio\n\n\ndef search(query: str, _host):\n    return View(\n        catalog=Catalog(layout='list_detail', placeholder='Type to search...'),\n        results=[\n            Result(\n                id='hello',\n                title=f'Hello from {id}: {{query}}',\n                action=Action(type='copy', value=query),\n                preview=Node(type='markdown', id='preview', props={{'text': f'# {id}\\n\\nQuery: `{{query}}`'}}),\n            )\n        ],\n    )\n\n\nif __name__ == '__main__':\n    serve_stdio(search, plugin_id='{id}')\n",
                     sdk = sdk_str,
                     id = plugin_id
-                ),
-            )
-            .map_err(|e| e.to_string())?;
+                )
+            };
+            fs::write(target_dir.join("plugin.py"), py_src).map_err(|e| e.to_string())?;
         }
         _ => {}
     }
@@ -963,6 +1037,7 @@ mod tests {
             ScaffoldOptions {
                 with_catalog: true,
                 with_git: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -978,6 +1053,7 @@ mod tests {
         let opts = ScaffoldOptions {
             with_catalog: true,
             with_git: true,
+            ..Default::default()
         };
         scaffold_plugin_in_with_options(
             &sdk_root,
@@ -1011,6 +1087,27 @@ mod tests {
         fs::create_dir_all(&zig_plug).unwrap();
         ensure_zig_sdk_symlink(&zig_plug, &fake_zig_sdk).unwrap();
         assert!(zig_plug.join(".kite-sdk/build.zig.zon").is_file());
+
+        // 4. Command + Inline scaffold (--type inline)
+        let inline_py = tmp.join("calc-inline-py");
+        scaffold_plugin_in_with_options(
+            &sdk_root,
+            "calc-inline-py",
+            "python",
+            Some(&inline_py),
+            ScaffoldOptions {
+                plugin_type: normalize_plugin_type("inline").unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let m: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(inline_py.join("plugin.json")).unwrap()).unwrap();
+        assert_eq!(m["plugin_type"], "command+inline");
+        assert_eq!(m["inline"]["enabled"], true);
+        let py_body = fs::read_to_string(inline_py.join("plugin.py")).unwrap();
+        assert!(py_body.contains("def inline("));
+        assert!(py_body.contains("inline_fn=inline"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

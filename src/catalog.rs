@@ -56,10 +56,52 @@ pub struct CatalogPluginEntry {
     pub pip_requires: Vec<String>,
     #[serde(default)]
     pub packages: HashMap<String, Vec<String>>,
+    #[serde(default = "default_plugin_type")]
+    pub plugin_type: String,
 }
 
 fn default_api_v2() -> i32 {
     2
+}
+
+fn default_plugin_type() -> String {
+    "command".to_string()
+}
+
+pub fn plugin_type_from_manifest_json(val: &serde_json::Value) -> String {
+    let explicit = val
+        .get("plugin_type")
+        .or_else(|| val.get("type"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let has_inline = val
+        .get("inline")
+        .and_then(|v| v.as_object())
+        .is_some_and(|obj| {
+            let enabled = obj.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true);
+            let has_trigger = obj
+                .get("triggers")
+                .and_then(|t| t.as_object())
+                .is_some_and(|t| {
+                    ["starts_with", "contains_any", "keywords", "digit_with_any"]
+                        .iter()
+                        .any(|k| {
+                            t.get(*k)
+                                .and_then(|arr| arr.as_array())
+                                .is_some_and(|a| a.iter().any(|x| x.as_str().is_some_and(|s| !s.is_empty())))
+                        })
+                });
+            enabled && has_trigger
+        });
+    let explicit_inline = matches!(
+        explicit.as_deref(),
+        Some("command+inline" | "inline")
+    );
+    crate::commands::plugin_type_slug(has_inline || explicit_inline).to_string()
+}
+
+pub fn plugin_type_display(plugin_type: &str) -> &'static str {
+    crate::commands::plugin_type_label(plugin_type.eq_ignore_ascii_case("command+inline") || plugin_type.eq_ignore_ascii_case("inline"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +174,8 @@ pub struct MarketplacePluginInfo {
     pub version: String,
     pub author: String,
     pub glyph: String,
+    pub plugin_type: String,
+    pub plugin_type_label: String,
     pub requires: Vec<String>,
     pub source_name: String,
     pub catalog_target: Option<String>,
@@ -281,9 +325,9 @@ fn cache_path_for(source_name: &str) -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GitRepoSpec {
-    repo_url: String,
-    subpath: Option<String>,
+pub(crate) struct GitRepoSpec {
+    pub(crate) repo_url: String,
+    pub(crate) subpath: Option<String>,
 }
 
 impl GitRepoSpec {
@@ -336,7 +380,7 @@ fn parse_github_owner_repo(repo_url: &str) -> Option<(String, String)> {
     Some((owner.to_string(), repo.to_string()))
 }
 
-fn parse_direct_git_spec(raw: &str, allow_short_owner_repo: bool) -> Option<GitRepoSpec> {
+pub(crate) fn parse_direct_git_spec(raw: &str, allow_short_owner_repo: bool) -> Option<GitRepoSpec> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return None;
@@ -406,7 +450,7 @@ fn parse_direct_git_spec(raw: &str, allow_short_owner_repo: bool) -> Option<GitR
     None
 }
 
-fn clone_git_repo(
+pub(crate) fn clone_git_repo(
     repo_url: &str,
     subpath: Option<&str>,
     dest: &Path,
@@ -566,6 +610,7 @@ fn entry_from_manifest(
         requires,
         pip_requires,
         packages,
+        plugin_type: plugin_type_from_manifest_json(val),
     })
 }
 
@@ -1062,6 +1107,13 @@ pub fn load_marketplace_snapshot() -> Vec<MarketplacePluginInfo> {
             "local".to_string()
         };
 
+        let plugin_type = manifest_val
+            .as_ref()
+            .map(plugin_type_from_manifest_json)
+            .or_else(|| cat.map(|c| c.entry.plugin_type.clone()))
+            .unwrap_or_else(default_plugin_type);
+        let plugin_type_label = plugin_type_display(&plugin_type).to_string();
+
         items.push(MarketplacePluginInfo {
             id: ins.id.clone(),
             name: ins.name,
@@ -1072,6 +1124,8 @@ pub fn load_marketplace_snapshot() -> Vec<MarketplacePluginInfo> {
             version: ins.version,
             author: cat.map(|c| c.entry.author.clone()).unwrap_or_default(),
             glyph,
+            plugin_type,
+            plugin_type_label,
             requires: cat.map(|c| c.entry.requires.clone()).unwrap_or_default(),
             source_name,
             catalog_target: cat.map(|c| format!("{}/{}", c.source_name, c.entry.id)),
@@ -1091,6 +1145,12 @@ pub fn load_marketplace_snapshot() -> Vec<MarketplacePluginInfo> {
         if !seen.insert(id.clone()) {
             continue;
         }
+        let plugin_type = if cat.entry.plugin_type.is_empty() {
+            default_plugin_type()
+        } else {
+            cat.entry.plugin_type.clone()
+        };
+        let plugin_type_label = plugin_type_display(&plugin_type).to_string();
         items.push(MarketplacePluginInfo {
             id: cat.entry.id.clone(),
             name: cat.entry.name.clone(),
@@ -1102,6 +1162,8 @@ pub fn load_marketplace_snapshot() -> Vec<MarketplacePluginInfo> {
             } else {
                 cat.entry.glyph.clone()
             },
+            plugin_type,
+            plugin_type_label,
             requires: cat.entry.requires.clone(),
             source_name: cat.source_name.clone(),
             catalog_target: Some(format!("{}/{}", cat.source_name, cat.entry.id)),
@@ -3005,7 +3067,7 @@ mod tests {
         let calc = doc.plugins.iter().find(|p| p.id == "calculator").unwrap();
         assert!(!calc.description.is_empty());
         assert!(doc.plugins.iter().any(|p| p.id == "gopass"));
-        assert!(doc.plugins.iter().any(|p| p.id == "hyprland-wallpapers"));
+        assert!(doc.plugins.iter().any(|p| p.id == "wallpapers"));
 
         let cfg = get_plugin_default_config_yaml("calculator").unwrap();
         assert!(cfg.contains("base_currency"));

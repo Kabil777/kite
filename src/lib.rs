@@ -10,5 +10,6 @@ pub mod model;
 pub mod native_plugins;
 pub mod ranking;
 pub mod sdk;
+pub mod skill;
 pub mod vim;
 pub mod watcher;

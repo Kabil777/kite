@@ -81,9 +81,9 @@ To make KITE genuinely powerful for DevOps, SRE, and Data Engineering workflows 
   1. Allow `BackendQueryResult` to include an optional `refresh_interval_ms` (e.g. `2000` for live container/pod/systemd status) while the stage is active.
   2. Add a `DetailPanel` tail mode (bounded ring buffer, e.g. last 200 lines) for viewing `journalctl` / `kubectl logs` / `docker logs` snapshots with one-key refresh (`Ctrl+R`) or copy-to-clipboard.
 
-### 3.5 Built-in Offline Developer & Data Transforms
-- **Current state**: Root search delegates natural-language math/units/currency/colors to `calculator`.
-- **Plan**: Add fast offline developer/data evaluators (either in Rust core or `calculator` plugin) triggered automatically by pattern or prefix:
+### 3.5 Pluggable Inline Input Providers & Developer Transforms
+- **Current state**: KITE core provides a generic **API v2 Inline Input Provider** layer (`Command` vs `Command + Inline` plugins via `plugin.json` `"inline"` trigger predicates: `require_digit`, `starts_with`, `contains_any`, `keywords`, `digit_with_any`). Matching plugins fan out concurrently via `std::thread::scope` with configurable deadline (`search.inline.timeout_ms`, default `250ms`); the single highest-priority plugin returning non-empty results renders inline in root search (controlled via `search.inline` and `plugins.<id>.inline` / `inline_priority` in `config.yaml`).
+- **Roadmap**: Build fast offline developer/data plugins/calculators subscribing via `"inline"` triggers:
   - **Epoch / Timestamps**: `1732761600`, `now`, `now utc`, `epoch` → ISO-8601 UTC + local + relative delta.
   - **Cron Expressions**: `*/15 * * * *` → human description + next 5 execution timestamps.
   - **Encodings & Tokens**: `b64:<str>`, `jwt:<token>` (decode header & claims safely offline, highlight `exp` status), `url:<str>`, `uuid` / `ulid`.

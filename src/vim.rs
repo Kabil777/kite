@@ -2,13 +2,16 @@ use crate::commands::{self, CommandItem};
 use crate::config::{AliasEntry, KiteConfig, VimConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::PathBuf;
 
 const BUILTIN_EX_COMMANDS: &[(&str, &[&str], &str, &str, &str)] = &[
     ("q", &["quit"], "Quit / Back", "Pop current stage or close KITE", "pop_or_close"),
     ("set", &["config"], "Edit Settings", "Open ~/.config/kite/config.yaml", "open_settings"),
     ("u", &["undo"], "Undo", "Undo last input bar edit", "undo"),
-    ("reg", &["registers"], "Registers", "Show active Vim registers", "show_registers"),
+    ("reg", &["registers"], "Registers", "Browse & paste Vim registers", "show_registers"),
+    ("delreg", &[], "Delete Register", "Clear a saved register (:delreg a or *)", "delete_register"),
 ];
 
 pub fn normalize_key_token(raw: &str) -> String {
@@ -683,6 +686,37 @@ pub struct InputActionResponse {
     pub actions: Vec<Value>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedRegisters {
+    #[serde(default)]
+    unnamed: String,
+    #[serde(default)]
+    last_yank: String,
+    #[serde(default)]
+    numbered: Vec<String>,
+    #[serde(default)]
+    named: BTreeMap<String, String>,
+}
+
+pub fn default_registers_path() -> Option<PathBuf> {
+    if let Ok(override_path) = std::env::var("KITE_REGISTERS_PATH") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(data) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = data.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("kite/vim_registers.json"));
+        }
+    }
+    dirs::data_dir().map(|d| d.join("kite/vim_registers.json"))
+}
+
 pub struct InputController {
     vim_enabled: bool,
     start_mode: VimMode,
@@ -696,9 +730,13 @@ pub struct InputController {
     vim_visual_binds: HashMap<String, String>,
     vim_cmd_binds: HashMap<String, String>,
     menu_binds: HashMap<String, String>,
+    plugin_shortcuts: HashMap<String, Vec<commands::PluginShortcut>>,
     stages: HashMap<String, StageState>,
     current_stage_id: String,
     registers: HashMap<char, String>,
+    numbered_ring: Vec<String>,
+    registers_path: Option<PathBuf>,
+    unnamed_is_session: bool,
     last_find: Option<(char, bool, bool)>,
 }
 
@@ -898,6 +936,13 @@ fn parse_mode(s: &str) -> VimMode {
 
 impl InputController {
     pub fn from_config(cfg: &KiteConfig) -> Self {
+        Self::from_config_with_registers_path(cfg, default_registers_path())
+    }
+
+    pub fn from_config_with_registers_path(
+        cfg: &KiteConfig,
+        registers_path: Option<PathBuf>,
+    ) -> Self {
         let vcfg: &VimConfig = &cfg.vim;
         let mut std_binds = default_standard_binds();
         std_binds.extend(normalized_map(&cfg.keybinds.standard));
@@ -926,10 +971,7 @@ impl InputController {
         }
 
         let chord: String = vcfg.escape_chord.chars().take(2).collect();
-        let mut regs = HashMap::new();
-        regs.insert('"', String::new());
-
-        Self {
+        let mut ctrl = Self {
             vim_enabled: vcfg.enabled,
             start_mode: parse_mode(&vcfg.start_mode),
             escape_chord: if chord.chars().count() >= 2 { chord } else { String::new() },
@@ -942,26 +984,216 @@ impl InputController {
             vim_visual_binds,
             vim_cmd_binds,
             menu_binds,
+            plugin_shortcuts: HashMap::new(),
             stages: HashMap::new(),
             current_stage_id: "root".to_string(),
-            registers: regs,
+            registers: HashMap::from([('"', String::new())]),
+            numbered_ring: Vec::new(),
+            registers_path,
+            unnamed_is_session: false,
             last_find: None,
+        };
+        if !cfg!(test) {
+            let shortcuts = commands::discover_plugin_shortcuts(Some(cfg));
+            ctrl.set_plugin_shortcuts(&shortcuts);
+        }
+        ctrl.load_persisted_registers(cfg);
+        ctrl
+    }
+
+    pub fn set_plugin_shortcuts(&mut self, shortcuts: &[commands::PluginShortcut]) {
+        let mut grouped: HashMap<String, Vec<&commands::PluginShortcut>> = HashMap::new();
+        for item in shortcuts {
+            let norm = normalize_key_spec(&item.shortcut);
+            if !norm.is_empty() && !item.plugin_id.is_empty() {
+                grouped.entry(norm).or_default().push(item);
+            }
+        }
+        let mut map = HashMap::new();
+        for (spec, items) in grouped {
+            let winners = commands::resolve_shortcut_tier(&items, |s| s.shortcut_from_config);
+            let cloned: Vec<commands::PluginShortcut> = winners.into_iter().cloned().collect();
+            if !cloned.is_empty() {
+                map.insert(spec, cloned);
+            }
+        }
+        self.plugin_shortcuts = map;
+    }
+
+    fn plugin_shortcut_action(winners: &[commands::PluginShortcut], spec: &str) -> Value {
+        if winners.len() == 1 {
+            json!({
+                "type": "push_stage",
+                "action_type": "plugin",
+                "plugin_id": winners[0].plugin_id,
+                "query": "",
+            })
+        } else {
+            let cands: Vec<Value> = winners
+                .iter()
+                .map(|w| {
+                    json!({
+                        "plugin_id": w.plugin_id,
+                        "plugin_name": if w.plugin_name.is_empty() { w.plugin_id.clone() } else { w.plugin_name.clone() },
+                        "description": w.description,
+                        "icon": w.icon,
+                        "glyph": w.glyph,
+                        "from_config": w.shortcut_from_config,
+                    })
+                })
+                .collect();
+            json!({
+                "type": "choose_plugin_shortcut",
+                "shortcut": spec,
+                "candidates": cands,
+            })
+        }
+    }
+
+    fn is_typing_safe_shortcut(spec: &str, ctrl: bool, alt: bool) -> bool {
+        ctrl || alt
+            || (spec.chars().count() > 1
+                && !matches!(
+                    spec,
+                    "space"
+                        | "return"
+                        | "backspace"
+                        | "delete"
+                        | "tab"
+                        | "shift+tab"
+                        | "up"
+                        | "down"
+                        | "left"
+                        | "right"
+                        | "home"
+                        | "end"
+                        | "page_up"
+                        | "page_down"
+                        | "escape"
+                ))
+    }
+
+    fn load_persisted_registers(&mut self, cfg: &KiteConfig) {
+        let mut persisted_numbered = Vec::new();
+        if let Some(path) = &self.registers_path {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Ok(data) = serde_json::from_str::<PersistedRegisters>(&raw) {
+                    if !data.unnamed.is_empty() {
+                        self.registers.insert('"', data.unnamed);
+                    }
+                    if !data.last_yank.is_empty() {
+                        self.registers.insert('0', data.last_yank);
+                    }
+                    for (k, v) in data.named {
+                        if let Some(ch) = k.chars().next() {
+                            if ch.is_ascii_lowercase() && !v.is_empty() {
+                                self.registers.insert(ch, v);
+                            }
+                        }
+                    }
+                    persisted_numbered = data.numbered;
+                }
+            }
+        }
+
+        // Seed "1.."9 from built-in clipboard history (newest first), then append any remaining persisted slots.
+        let mut merged_ring: Vec<String> = Vec::with_capacity(9);
+        let allow_clip_db = !cfg!(test) || std::env::var_os("KITE_CLIPBOARD_DIR").is_some();
+        if allow_clip_db
+            && cfg.vim.clipboard_sync
+            && cfg.clipboard.backend.eq_ignore_ascii_case("builtin")
+        {
+            for item in crate::clipboard::recent_text_entries(9) {
+                if !item.is_empty() && !merged_ring.contains(&item) {
+                    merged_ring.push(item);
+                    if merged_ring.len() >= 9 {
+                        break;
+                    }
+                }
+            }
+        }
+        for item in persisted_numbered {
+            if !item.is_empty() && !merged_ring.contains(&item) {
+                merged_ring.push(item);
+                if merged_ring.len() >= 9 {
+                    break;
+                }
+            }
+        }
+        self.numbered_ring = merged_ring;
+        self.sync_numbered_to_map();
+    }
+
+    fn sync_numbered_to_map(&mut self) {
+        for idx in 1u8..=9u8 {
+            let reg_ch = char::from(b'0' + idx);
+            if let Some(val) = self.numbered_ring.get((idx - 1) as usize) {
+                self.registers.insert(reg_ch, val.clone());
+            } else {
+                self.registers.remove(&reg_ch);
+            }
+        }
+    }
+
+    fn push_numbered_register(&mut self, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        self.numbered_ring.retain(|x| x != value);
+        self.numbered_ring.insert(0, value.to_string());
+        self.numbered_ring.truncate(9);
+        self.sync_numbered_to_map();
+    }
+
+    fn save_registers(&self) {
+        let Some(path) = &self.registers_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut named = BTreeMap::new();
+        for ch in 'a'..='z' {
+            if let Some(val) = self.registers.get(&ch) {
+                if !val.is_empty() {
+                    named.insert(ch.to_string(), val.clone());
+                }
+            }
+        }
+        let payload = PersistedRegisters {
+            unnamed: self.registers.get(&'"').cloned().unwrap_or_default(),
+            last_yank: self.registers.get(&'0').cloned().unwrap_or_default(),
+            numbered: self.numbered_ring.clone(),
+            named,
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&payload) {
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &json_str).is_ok() {
+                if fs::rename(&tmp, path).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                    let _ = fs::write(path, json_str);
+                }
+            } else {
+                let _ = fs::write(path, json_str);
+            }
         }
     }
 
     pub fn update_config(&mut self, cfg: &KiteConfig) {
-        let mut next = Self::from_config(cfg);
+        let registers = std::mem::take(&mut self.registers);
+        let numbered_ring = std::mem::take(&mut self.numbered_ring);
+        let registers_path = self.registers_path.clone();
+        let unnamed_is_session = self.unnamed_is_session;
+        let existing_shortcuts = std::mem::take(&mut self.plugin_shortcuts);
+        let mut next = Self::from_config_with_registers_path(cfg, registers_path);
         next.stages = std::mem::take(&mut self.stages);
         next.current_stage_id = std::mem::take(&mut self.current_stage_id);
-        next.registers = std::mem::take(&mut self.registers);
+        next.registers = registers;
+        next.numbered_ring = numbered_ring;
+        next.unnamed_is_session = unnamed_is_session;
         next.last_find = self.last_find;
-        if next.vim_enabled {
-            for (sid, st) in &mut next.stages {
-                if st.mode == VimMode::Insert || st.mode == VimMode::Normal {
-                    // keep current active stage mode untouched across hot reload
-                    let _ = sid;
-                }
-            }
+        if cfg!(test) {
+            next.plugin_shortcuts = existing_shortcuts;
         }
         *self = next;
     }
@@ -988,8 +1220,22 @@ impl InputController {
 
     pub fn set_register(&mut self, reg: &str, value: &str) {
         let key = reg.chars().next().unwrap_or('"');
-        self.registers.insert(key, value.to_string());
-        self.registers.insert('"', value.to_string());
+        if key.is_ascii_uppercase() {
+            let lower = key.to_ascii_lowercase();
+            let entry = self.registers.entry(lower).or_default();
+            entry.push_str(value);
+            let combined = entry.clone();
+            self.registers.insert('"', combined);
+        } else {
+            self.registers.insert(key, value.to_string());
+            self.registers.insert('"', value.to_string());
+            if matches!(key, '"' | '0') {
+                self.registers.insert('0', value.to_string());
+                self.push_numbered_register(value);
+            }
+        }
+        self.unnamed_is_session = true;
+        self.save_registers();
     }
 
     fn badge_for(&self, st: &StageState) -> Option<BadgeDto> {
@@ -998,9 +1244,17 @@ impl InputController {
         }
         Some(match st.mode {
             VimMode::Insert => BadgeDto {
-                label: "I".to_string(),
+                label: if st.pending_reg {
+                    "I \"".to_string()
+                } else {
+                    "I".to_string()
+                },
                 style: "insert".to_string(),
-                tooltip: Some("Vim: Insert Mode (click to switch to Normal)".to_string()),
+                tooltip: Some(if st.pending_reg {
+                    "Vim: Insert Register (press a-z, 0-9, \", or +)".to_string()
+                } else {
+                    "Vim: Insert Mode (click to switch to Normal)".to_string()
+                }),
             },
             VimMode::Command => BadgeDto {
                 label: "C".to_string(),
@@ -1019,6 +1273,12 @@ impl InputController {
             },
             VimMode::Normal => {
                 let mut pending = st.count_str.clone();
+                if st.pending_reg {
+                    pending.push('"');
+                } else if st.selected_reg != '"' {
+                    pending.push('"');
+                    pending.push(st.selected_reg);
+                }
                 if let Some(op) = st.op {
                     pending.push(op);
                 }
@@ -1201,17 +1461,30 @@ impl InputController {
     ) -> bool {
         let spec = format_key_spec(key_name, ctrl, alt, shift);
         if !self.is_modal_vim_active(&self.current_stage_id) {
-            return !self.std_binds.contains_key(&spec);
+            if self.std_binds.contains_key(&spec) {
+                return false;
+            }
+            if Self::is_typing_safe_shortcut(&spec, ctrl, alt)
+                && self.plugin_shortcuts.contains_key(&spec)
+            {
+                return false;
+            }
+            return true;
         }
-        let cur_mode = self
-            .stages
-            .get(&self.current_stage_id)
-            .map(|s| s.mode)
-            .unwrap_or(self.start_mode);
+        let cur_st = self.stages.get(&self.current_stage_id);
+        let cur_mode = cur_st.map(|s| s.mode).unwrap_or(self.start_mode);
         if cur_mode != VimMode::Insert {
             return false;
         }
+        if cur_st.is_some_and(|s| s.pending_reg) || spec == "ctrl+r" {
+            return false;
+        }
         if self.vim_insert_binds.contains_key(&spec) {
+            return false;
+        }
+        if Self::is_typing_safe_shortcut(&spec, ctrl, alt)
+            && self.plugin_shortcuts.contains_key(&spec)
+        {
             return false;
         }
         if !self.escape_chord.is_empty() {
@@ -1363,6 +1636,19 @@ impl InputController {
                     return resp;
                 }
             }
+            if !is_pw && Self::is_typing_safe_shortcut(&spec, ctrl, alt) {
+                if let Some(winners) = self.plugin_shortcuts.get(&spec) {
+                    return self.build_response(
+                        &dummy,
+                        true,
+                        false,
+                        false,
+                        false,
+                        None,
+                        vec![Self::plugin_shortcut_action(winners, &spec)],
+                    );
+                }
+            }
             let mut resp = self.build_response(&dummy, false, true, false, false, None, Vec::new());
             if is_pw {
                 resp.mode = "standard".to_string();
@@ -1408,7 +1694,9 @@ impl InputController {
         }
 
         let resp = match st.mode {
-            VimMode::Insert => self.handle_insert(&mut st, key, &spec, ctrl, alt, &sid, has_filter),
+            VimMode::Insert => {
+                self.handle_insert(&mut st, key, &spec, ctrl, alt, &sid, has_filter, clipboard_text)
+            }
             VimMode::Command => self.handle_command(&mut st, key, &spec, ctrl, cfg),
             VimMode::Visual | VimMode::VisualLine => {
                 self.handle_visual(&mut st, key, &spec, ctrl, alt, &sid, clipboard_text)
@@ -1422,16 +1710,102 @@ impl InputController {
         resp
     }
 
-    fn yank_text(&mut self, st: &mut StageState, chunk: &str, actions: &mut Vec<Value>) {
+    fn yank_text(
+        &mut self,
+        st: &mut StageState,
+        chunk: &str,
+        is_yank: bool,
+        actions: &mut Vec<Value>,
+    ) {
         let reg = st.selected_reg;
-        self.registers.insert('"', chunk.to_string());
-        if reg != '"' {
-            self.registers.insert(reg, chunk.to_string());
+        st.selected_reg = '"';
+
+        if reg == '+' || reg == '*' {
+            self.registers.insert('"', chunk.to_string());
+            self.unnamed_is_session = true;
+            self.push_numbered_register(chunk);
+            actions.push(json!({ "type": "copy_to_clipboard", "value": chunk }));
+            self.save_registers();
+            return;
         }
-        if self.clipboard_sync || matches!(reg, '+' | '*') {
+
+        if reg.is_ascii_uppercase() {
+            let lower = reg.to_ascii_lowercase();
+            let entry = self.registers.entry(lower).or_default();
+            entry.push_str(chunk);
+            let combined = entry.clone();
+            self.registers.insert('"', combined.clone());
+            self.unnamed_is_session = true;
+            if is_yank && self.clipboard_sync {
+                actions.push(json!({ "type": "copy_to_clipboard", "value": combined }));
+            }
+            self.save_registers();
+            return;
+        }
+
+        if reg.is_ascii_lowercase() {
+            self.registers.insert(reg, chunk.to_string());
+            self.registers.insert('"', chunk.to_string());
+            self.unnamed_is_session = true;
+            if is_yank && self.clipboard_sync {
+                actions.push(json!({ "type": "copy_to_clipboard", "value": chunk }));
+            }
+            self.save_registers();
+            return;
+        }
+
+        if matches!(reg, '1'..='9') {
+            self.registers.insert(reg, chunk.to_string());
+            self.registers.insert('"', chunk.to_string());
+            self.unnamed_is_session = true;
+            if is_yank && self.clipboard_sync {
+                actions.push(json!({ "type": "copy_to_clipboard", "value": chunk }));
+            }
+            self.save_registers();
+            return;
+        }
+
+        // Default '"' or explicit '0'
+        self.registers.insert('"', chunk.to_string());
+        self.unnamed_is_session = true;
+        if is_yank || reg == '0' {
+            self.registers.insert('0', chunk.to_string());
+        }
+        if !chunk.is_empty() {
+            self.push_numbered_register(chunk);
+        }
+        if (is_yank || reg == '0') && self.clipboard_sync {
             actions.push(json!({ "type": "copy_to_clipboard", "value": chunk }));
         }
-        st.selected_reg = '"';
+        self.save_registers();
+    }
+
+    fn resolve_register_for_paste(&self, reg: char, clipboard_text: Option<&str>) -> String {
+        if matches!(reg, '+' | '*') {
+            return clipboard_text.unwrap_or("").to_string();
+        }
+        if reg.is_ascii_alphabetic() {
+            return self
+                .registers
+                .get(&reg.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
+        }
+        if reg == '"' {
+            let stored = self.registers.get(&'"').cloned().unwrap_or_default();
+            if self.clipboard_sync && !self.unnamed_is_session {
+                if let Some(cb) = clipboard_text {
+                    if !cb.is_empty() {
+                        return cb.to_string();
+                    }
+                }
+            }
+            if stored.is_empty() && self.clipboard_sync {
+                return clipboard_text.unwrap_or("").to_string();
+            }
+            return stored;
+        }
+        self.registers.get(&reg).cloned().unwrap_or_default()
     }
 
     fn apply_span(
@@ -1447,12 +1821,12 @@ impl InputController {
         let chunk = slice_chars(&st.text, s, e);
         let mut actions = Vec::new();
         if op == 'y' {
-            self.yank_text(st, &chunk, &mut actions);
+            self.yank_text(st, &chunk, true, &mut actions);
             st.cursor = clamp_normal_cursor(&st.text, s as i32);
             return self.build_response(st, true, false, false, true, None, actions);
         }
         st.push_undo();
-        self.yank_text(st, &chunk, &mut actions);
+        self.yank_text(st, &chunk, false, &mut actions);
         st.text = replace_char_span(&st.text, s, e, "");
         if op == 'c' {
             st.mode = VimMode::Insert;
@@ -1529,7 +1903,34 @@ impl InputController {
         alt: bool,
         stage_id: &str,
         has_filter: bool,
+        clipboard_text: Option<&str>,
     ) -> InputActionResponse {
+        if st.pending_reg {
+            st.pending_reg = false;
+            if key == "Escape" || (ctrl && (key == "[" || key == "bracketleft" || key == "c")) {
+                return self.build_response(st, true, false, false, false, None, Vec::new());
+            }
+            if key.chars().count() == 1 && !ctrl && !alt {
+                let reg_ch = key.chars().next().unwrap();
+                let val = self.resolve_register_for_paste(reg_ch, clipboard_text);
+                if !val.is_empty() {
+                    st.push_undo();
+                    let n = char_len(&st.text);
+                    let pos = (st.cursor.max(0) as usize).min(n);
+                    let val_chars = char_len(&val);
+                    st.text = replace_char_span(&st.text, pos, pos, &val);
+                    st.cursor = (pos + val_chars) as i32;
+                    return self.build_response(st, true, false, true, true, None, Vec::new());
+                }
+            }
+            return self.build_response(st, true, false, false, false, None, Vec::new());
+        }
+
+        if spec == "ctrl+r" {
+            st.pending_reg = true;
+            return self.build_response(st, true, false, false, false, None, Vec::new());
+        }
+
         if let Some(bind) = self.vim_insert_binds.get(spec).cloned() {
             match bind.as_str() {
                 "escape_normal" => {
@@ -1602,6 +2003,20 @@ impl InputController {
             st.chord_buf.clear();
         }
 
+        if Self::is_typing_safe_shortcut(spec, ctrl, alt) {
+            if let Some(winners) = self.plugin_shortcuts.get(spec) {
+                return self.build_response(
+                    st,
+                    true,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec![Self::plugin_shortcut_action(winners, spec)],
+                );
+            }
+        }
+
         self.build_response(st, false, true, false, false, None, Vec::new())
     }
 
@@ -1634,10 +2049,112 @@ impl InputController {
                     return vec![json!({ "type": "ex_cancel" })];
                 }
                 "show_registers" => {
-                    let val = self.registers.get(&'"').cloned().unwrap_or_default();
+                    let filter_low = rest.trim().to_lowercase();
+                    let mut items = Vec::new();
+                    let mut push_reg = |reg_ch: char, kind_label: &str, val: &str| {
+                        if val.is_empty() {
+                            return;
+                        }
+                        let reg_str = reg_ch.to_string();
+                        if !filter_low.is_empty()
+                            && !reg_str.eq_ignore_ascii_case(&filter_low)
+                            && !val.to_lowercase().contains(&filter_low)
+                            && !kind_label.to_lowercase().contains(&filter_low)
+                        {
+                            return;
+                        }
+                        let single_line: String = val
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let preview = if single_line.chars().count() > 80 {
+                            let truncated: String = single_line.chars().take(79).collect();
+                            format!("{}…", truncated)
+                        } else {
+                            single_line
+                        };
+                        items.push(json!({
+                            "register": reg_str,
+                            "kind": kind_label,
+                            "preview": preview,
+                            "value": val,
+                        }));
+                    };
+
+                    if let Some(v) = self.registers.get(&'"') {
+                        push_reg('"', "Unnamed (current)", v);
+                    }
+                    if let Some(v) = self.registers.get(&'0') {
+                        push_reg('0', "Last yank", v);
+                    }
+                    for idx in 1u8..=9u8 {
+                        let ch = char::from(b'0' + idx);
+                        if let Some(v) = self.registers.get(&ch) {
+                            push_reg(ch, "Recent history", v);
+                        }
+                    }
+                    for ch in 'a'..='z' {
+                        if let Some(v) = self.registers.get(&ch) {
+                            push_reg(ch, "Saved register", v);
+                        }
+                    }
+
+                    if items.is_empty() {
+                        return vec![
+                            json!({ "type": "ex_cancel" }),
+                            json!({ "type": "toast", "message": "No active Vim registers" }),
+                        ];
+                    }
+                    return vec![json!({ "type": "ex_registers", "items": items })];
+                }
+                "delete_register" => {
+                    let arg = rest.trim();
+                    if arg.is_empty() {
+                        return vec![
+                            json!({ "type": "ex_cancel" }),
+                            json!({ "type": "toast", "message": "Usage: :delreg <a-z|0-9|*>" }),
+                        ];
+                    }
+                    if arg == "*" || arg.eq_ignore_ascii_case("all") {
+                        for ch in 'a'..='z' {
+                            self.registers.remove(&ch);
+                        }
+                        self.registers.remove(&'0');
+                        self.registers.insert('"', String::new());
+                        self.numbered_ring.clear();
+                        self.sync_numbered_to_map();
+                        self.unnamed_is_session = false;
+                        self.save_registers();
+                        return vec![
+                            json!({ "type": "ex_cancel" }),
+                            json!({ "type": "toast", "message": "Cleared all Vim registers" }),
+                        ];
+                    }
+                    let mut removed = Vec::new();
+                    for ch in arg.chars() {
+                        let c = ch.to_ascii_lowercase();
+                        if c.is_ascii_lowercase() || c == '0' {
+                            if self.registers.remove(&c).is_some() {
+                                removed.push(c);
+                            }
+                        } else if matches!(c, '1'..='9') {
+                            if let Some(val) = self.registers.remove(&c) {
+                                self.numbered_ring.retain(|x| x != &val);
+                                self.sync_numbered_to_map();
+                                removed.push(c);
+                            }
+                        }
+                    }
+                    self.save_registers();
+                    let msg = if removed.is_empty() {
+                        format!("Register '{}' is empty", arg)
+                    } else {
+                        let names: String = removed.into_iter().collect();
+                        format!("Cleared register(s): \"{}", names)
+                    };
                     return vec![
                         json!({ "type": "ex_cancel" }),
-                        json!({ "type": "toast", "message": format!("\"\"=\"{}\"", val) }),
+                        json!({ "type": "toast", "message": msg }),
                     ];
                 }
                 op => return vec![json!({ "type": op })],
@@ -1684,7 +2201,13 @@ impl InputController {
                     st.cmd_text.clear();
                     let commands = commands::get_all_commands(Some(cfg));
                     let actions = self.execute_ex(st, &line, &commands, &cfg.aliases);
-                    return self.build_response(st, true, false, true, true, Some(false), actions);
+                    let suppress = actions.iter().any(|a| {
+                        matches!(
+                            a.get("type").and_then(|v| v.as_str()),
+                            Some("ex_cancel" | "ex_registers" | "push_stage")
+                        )
+                    });
+                    return self.build_response(st, true, false, true, true, Some(suppress), actions);
                 }
                 "backspace" => {
                     if st.cmd_text.is_empty() {
@@ -1800,8 +2323,9 @@ impl InputController {
         clipboard_text: Option<&str>,
     ) -> InputActionResponse {
         if key == "Escape" || (ctrl && (key == "[" || key == "bracketleft")) {
-            if st.has_pending() {
+            if st.has_pending() || st.selected_reg != '"' {
                 st.reset_pending();
+                st.selected_reg = '"';
                 return self.build_response(st, true, false, false, false, None, Vec::new());
             }
             return self.build_response(
@@ -1962,6 +2486,19 @@ impl InputController {
                         }
                     }
                 }
+            }
+            if let Some(winners) = self.plugin_shortcuts.get(spec) {
+                st.reset_pending();
+                st.selected_reg = '"';
+                return self.build_response(
+                    st,
+                    true,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec![Self::plugin_shortcut_action(winners, spec)],
+                );
             }
         }
 
@@ -2195,16 +2732,7 @@ impl InputController {
                 let reg = st.selected_reg;
                 st.selected_reg = '"';
                 st.reset_pending();
-                let val = if matches!(reg, '+' | '*') {
-                    clipboard_text.unwrap_or("").to_string()
-                } else {
-                    let stored = self.registers.get(&reg).cloned().unwrap_or_default();
-                    if stored.is_empty() && self.clipboard_sync && reg == '"' {
-                        clipboard_text.unwrap_or("").to_string()
-                    } else {
-                        stored
-                    }
-                };
+                let val = self.resolve_register_for_paste(reg, clipboard_text);
                 if !val.is_empty() {
                     st.push_undo();
                     let n = char_len(&st.text);
@@ -2414,21 +2942,12 @@ impl InputController {
             let reg = st.selected_reg;
             st.selected_reg = '"';
             st.reset_pending();
-            let val = if matches!(reg, '+' | '*') {
-                clipboard_text.unwrap_or("").to_string()
-            } else {
-                let stored = self.registers.get(&reg).cloned().unwrap_or_default();
-                if stored.is_empty() && self.clipboard_sync && reg == '"' {
-                    clipboard_text.unwrap_or("").to_string()
-                } else {
-                    stored
-                }
-            };
+            let val = self.resolve_register_for_paste(reg, clipboard_text);
             let (s, e) = Self::visual_span(st);
             st.push_undo();
             let chunk = slice_chars(&st.text, s, e);
             let mut actions = Vec::new();
-            self.yank_text(st, &chunk, &mut actions);
+            self.yank_text(st, &chunk, false, &mut actions);
             let val_chars = char_len(&val);
             st.text = replace_char_span(&st.text, s, e, &val);
             st.mode = VimMode::Normal;
@@ -2593,5 +3112,176 @@ mod tests {
         assert_eq!(c_all.actions[0]["type"], "clip_clear_all");
         let non_clip = std_ctrl.handle_key("P", &["ctrl".into(), "shift".into()], "", 0, "root", false, false, None, None, &std_cfg);
         assert!(non_clip.passthrough);
+    }
+
+    #[test]
+    fn test_saved_and_numbered_registers_persistence() {
+        let tmp_dir = std::env::temp_dir().join(format!("kite-vim-reg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let reg_path = tmp_dir.join("vim_registers.json");
+
+        let mut cfg = KiteConfig::default();
+        cfg.vim.enabled = true;
+        cfg.vim.start_mode = "normal".into();
+        cfg.vim.clipboard_sync = true;
+
+        let mut ctrl = InputController::from_config_with_registers_path(&cfg, Some(reg_path.clone()));
+        ctrl.notify_stage("root", false, "alpha beta", Some(0));
+
+        // 1. Yank "alpha" into saved register 'a' ("ayw), then append " beta" via "Ay$
+        ctrl.handle_key("\"", &["shift".into()], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("a", &[], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("y", &[], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        let ry = ctrl.handle_key("e", &[], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(ctrl.registers.get(&'a').map(String::as_str), Some("alpha"));
+        assert_eq!(ry.actions[0]["type"], "copy_to_clipboard");
+
+        // Move cursor to space at index 5 via 'w' (lands on 'b' at 6), or 'f ' -> index 5
+        ctrl.handle_key("f", &[], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        ctrl.handle_key(" ", &[], "alpha beta", 0, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("\"", &["shift".into()], "alpha beta", 5, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("A", &["shift".into()], "alpha beta", 5, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("y", &[], "alpha beta", 5, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("$", &["shift".into()], "alpha beta", 5, "root", false, false, None, None, &cfg);
+        assert_eq!(ctrl.registers.get(&'a').map(String::as_str), Some("alpha beta"));
+
+        // 2. Unnamed yank goes to "0 and "1, and subsequent deletes push "1/"2/"3 WITHOUT clobbering "0 or OS clipboard
+        ctrl.notify_stage("root", false, "keep_me drop_one drop_two", Some(0));
+        ctrl.handle_key("y", &[], "keep_me drop_one drop_two", 0, "root", false, false, None, None, &cfg);
+        let r_yank = ctrl.handle_key("w", &[], "keep_me drop_one drop_two", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(ctrl.registers.get(&'0').map(String::as_str), Some("keep_me "));
+        assert_eq!(ctrl.registers.get(&'1').map(String::as_str), Some("keep_me "));
+        assert_eq!(r_yank.actions[0]["type"], "copy_to_clipboard");
+
+        // Delete "drop_one " -> "1 = "drop_one ", "2 = "keep_me ", "0 still "keep_me ", no copy_to_clipboard
+        ctrl.handle_key("w", &[], "keep_me drop_one drop_two", 0, "root", false, false, None, None, &cfg);
+        ctrl.handle_key("d", &[], "keep_me drop_one drop_two", 8, "root", false, false, None, None, &cfg);
+        let r_del1 = ctrl.handle_key("w", &[], "keep_me drop_one drop_two", 8, "root", false, false, None, None, &cfg);
+        assert_eq!(r_del1.text.as_deref(), Some("keep_me drop_two"));
+        assert!(r_del1.actions.is_empty());
+        assert_eq!(ctrl.registers.get(&'0').map(String::as_str), Some("keep_me "));
+        assert_eq!(ctrl.registers.get(&'1').map(String::as_str), Some("drop_one "));
+        assert_eq!(ctrl.registers.get(&'2').map(String::as_str), Some("keep_me "));
+
+        // 3. Reload into a brand-new InputController (simulates kite-shell restart)
+        let mut reloaded = InputController::from_config_with_registers_path(&cfg, Some(reg_path.clone()));
+        reloaded.notify_stage("root", false, "", Some(0));
+
+        // On fresh launch with clipboard_sync, plain 'p' uses external clipboard before stale unnamed
+        let r_ext = reloaded.handle_key("p", &[], "", 0, "root", false, false, Some("https://external"), None, &cfg);
+        assert_eq!(r_ext.text.as_deref(), Some("https://external"));
+
+        // Persisted "ap and "2p and "0p work across restarts
+        reloaded.notify_stage("root", false, "", Some(0));
+        reloaded.handle_key("\"", &["shift".into()], "", 0, "root", false, false, None, None, &cfg);
+        reloaded.handle_key("a", &[], "", 0, "root", false, false, None, None, &cfg);
+        let rp_a = reloaded.handle_key("p", &[], "", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(rp_a.text.as_deref(), Some("alpha beta"));
+
+        reloaded.notify_stage("root", false, "", Some(0));
+        reloaded.handle_key("\"", &["shift".into()], "", 0, "root", false, false, None, None, &cfg);
+        reloaded.handle_key("1", &[], "", 0, "root", false, false, None, None, &cfg);
+        let rp_1 = reloaded.handle_key("p", &[], "", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(rp_1.text.as_deref(), Some("drop_one "));
+
+        // 4. Insert mode Ctrl+R a inserts saved register 'a' at cursor
+        reloaded.notify_stage("root", false, "hi ", Some(0));
+        reloaded.handle_key("A", &["shift".into()], "hi ", 0, "root", false, false, None, None, &cfg);
+        assert!(!reloaded.should_fast_passthrough("r", Some('r'), true, false, false));
+        reloaded.handle_key("r", &["ctrl".into()], "hi ", 3, "root", false, false, None, None, &cfg);
+        assert!(!reloaded.should_fast_passthrough("a", Some('a'), false, false, false));
+        let r_ins_paste = reloaded.handle_key("a", &[], "hi ", 3, "root", false, false, None, None, &cfg);
+        assert_eq!(r_ins_paste.text.as_deref(), Some("hi alpha beta"));
+        assert_eq!(r_ins_paste.cursor, Some(13));
+
+        // 5. :reg returns ex_registers with saved & numbered registers; :delreg a clears 'a'
+        reloaded.handle_key("Escape", &[], "hi alpha beta", 13, "root", false, false, None, None, &cfg);
+        reloaded.handle_key(":", &["shift".into()], "hi alpha beta", 13, "root", false, false, None, None, &cfg);
+        for ch in ["r", "e", "g"] {
+            reloaded.handle_key(ch, &[], ":", 1, "root", false, false, None, None, &cfg);
+        }
+        let r_reg = reloaded.handle_key("Return", &[], ":reg", 4, "root", false, false, None, None, &cfg);
+        assert_eq!(r_reg.actions[0]["type"], "ex_registers");
+        let reg_items = r_reg.actions[0]["items"].as_array().unwrap();
+        assert!(reg_items.iter().any(|it| it["register"] == "a" && it["value"] == "alpha beta"));
+        assert!(reg_items.iter().any(|it| it["register"] == "1" && it["value"] == "drop_one "));
+
+        reloaded.handle_key(":", &["shift".into()], "hi alpha beta", 13, "root", false, false, None, None, &cfg);
+        for ch in ["d", "e", "l", "r", "e", "g", " ", "a"] {
+            reloaded.handle_key(ch, &[], ":", 1, "root", false, false, None, None, &cfg);
+        }
+        let r_delreg = reloaded.handle_key("Return", &[], ":delreg a", 9, "root", false, false, None, None, &cfg);
+        assert_eq!(r_delreg.actions[0]["type"], "ex_cancel");
+
+        let reloaded_after_del = InputController::from_config_with_registers_path(&cfg, Some(reg_path));
+        assert!(!reloaded_after_del.registers.contains_key(&'a'));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_plugin_keybind_shortcuts_across_modes() {
+        let mut cfg = KiteConfig::default();
+        cfg.vim.enabled = true;
+        cfg.vim.start_mode = "normal".into();
+
+        let mk_shortcut = |id: &str, pfx: &str, sc: &str, sc_cfg: bool| commands::PluginShortcut {
+            plugin_id: id.to_string(),
+            plugin_name: id.to_string(),
+            description: String::new(),
+            icon: String::new(),
+            glyph: String::new(),
+            prefix: pfx.to_string(),
+            prefix_from_config: false,
+            shortcut: sc.to_string(),
+            shortcut_from_config: sc_cfg,
+            is_user_dir: false,
+        };
+
+        let mut ctrl = InputController::from_config(&cfg);
+        ctrl.set_plugin_shortcuts(&[mk_shortcut("wallpapers", "!", "alt+w", false)]);
+
+        // Works in Vim Normal mode
+        ctrl.notify_stage("root", false, "", Some(0));
+        let r_norm = ctrl.handle_key("w", &["alt".into()], "", 0, "root", false, false, None, None, &cfg);
+        assert!(r_norm.handled);
+        assert_eq!(r_norm.actions[0]["type"], "push_stage");
+        assert_eq!(r_norm.actions[0]["plugin_id"], "wallpapers");
+
+        // Works in Vim Insert mode
+        ctrl.handle_key("i", &[], "", 0, "root", false, false, None, None, &cfg);
+        assert!(!ctrl.should_fast_passthrough("w", Some('w'), false, true, false));
+        let r_ins = ctrl.handle_key("w", &["alt".into()], "", 0, "root", false, false, None, None, &cfg);
+        assert!(r_ins.handled);
+        assert_eq!(r_ins.actions[0]["type"], "push_stage");
+        assert_eq!(r_ins.actions[0]["plugin_id"], "wallpapers");
+
+        // Conflict on same shortcut emits choose_plugin_shortcut chooser; config override resolves directly
+        ctrl.set_plugin_shortcuts(&[
+            mk_shortcut("alpha", "", "alt+x", false),
+            mk_shortcut("beta", "", "alt+x", false),
+        ]);
+        let r_conflict = ctrl.handle_key("x", &["alt".into()], "", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(r_conflict.actions[0]["type"], "choose_plugin_shortcut");
+        assert_eq!(r_conflict.actions[0]["candidates"].as_array().unwrap().len(), 2);
+
+        ctrl.set_plugin_shortcuts(&[
+            mk_shortcut("alpha", "", "alt+x", false),
+            mk_shortcut("beta", "", "alt+x", true),
+        ]);
+        let r_resolved = ctrl.handle_key("x", &["alt".into()], "", 0, "root", false, false, None, None, &cfg);
+        assert_eq!(r_resolved.actions[0]["type"], "push_stage");
+        assert_eq!(r_resolved.actions[0]["plugin_id"], "beta");
+
+        // Works in Standard mode
+        cfg.vim.enabled = false;
+        let mut std_ctrl = InputController::from_config(&cfg);
+        std_ctrl.set_plugin_shortcuts(&[mk_shortcut("wallpapers", "!", "alt+w", false)]);
+        assert!(!std_ctrl.should_fast_passthrough("w", Some('w'), false, true, false));
+        let r_std = std_ctrl.handle_key("w", &["alt".into()], "", 0, "root", false, false, None, None, &cfg);
+        assert!(r_std.handled);
+        assert_eq!(r_std.actions[0]["type"], "push_stage");
+        assert_eq!(r_std.actions[0]["plugin_id"], "wallpapers");
     }
 }

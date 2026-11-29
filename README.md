@@ -8,7 +8,7 @@
 
 *Rust core · Qt6 `wlr-layer-shell` UI · Built-in clipboard history · `dmenu` & GPG `pinentry` · Optional Vim mode*
 
-[Preview](#preview) · [Features](#features) · [Installation](#installation) · [Shortcuts](#shortcuts) · [Themes](#themes--configuration) · [Plugins & CLI](#plugins--kite-cli) · [Roadmap](SPEC.md)
+[Preview](#preview) · [Features](#features) · [Installation](#installation) · [Shortcuts](#shortcuts) · [Plugins](#plugins) · [Themes](#themes--configuration) · [Roadmap](SPEC.md)
 
 </div>
 
@@ -48,14 +48,14 @@ KITE (`kite-shell` + `kite`) is a single-shot Wayland launcher designed for Linu
 
 ## Features
 
+- **Extensible Plugin Ecosystem & Polyglot SDKs** — Browse, install, update, and configure plugins from the in-app **Plugin marketplace** or `kite` CLI, or build native API v2 plugins in **Go, Rust, Zig, or Python** (plus an official [`kite-plugin`](skills/kite-plugin/SKILL.md) AI Agent Skill).
 - **Instant Fuzzy App & Command Search** — Desktop entry indexing, `nucleo-matcher` scoring, frecency ranking, custom aliases, and pinned favorites.
 - **Built-in Clipboard Manager (`;`)** — Zero-dependency SQLite + blob history powered by `kite clipboard-watch` (`wl-paste --watch`). Groups entries under **Pinned** and **Suggestions**, supports type filters (`Text`, `Image`, `File Path`, `Link`, `Color`, `Pinned Only`), live previews, and automatic exclusion of password-manager secrets (`x-kde-passwordManagerHint`).
 - **Wayland Window Switcher & File Browser** — Jump to open windows on Hyprland, Sway, or Niri, and browse local directories with keyboard-first navigation.
-- **Calculator (`=`), Web Search (`?`), & Emoji (`"`)** — Natural-language math, unit/currency/timezone conversions, color math, Google search suggestions, and emoji grid copy.
+- **Web Search (`?`) & Emoji (`"`)** — Google search suggestions, emoji grid copy, and extensible plugin prefix/keyboard shortcuts (`prefix` / `shortcut` in `plugin.json` or `plugins.<id>` in `config.yaml`).
 - **Drop-in `dmenu` & GPG `pinentry-kite`** — Replace `rofi`/`fuzzel` in shell scripts with `kite dmenu`, and handle GnuPG passphrases natively through `pinentry-kite`.
-- **Built-in Themes & Live YAML Reload** — Switch between 12 built-in theme presets (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, etc.), override any individual color, and hot-reload geometry, Wayland `ext-background-effect-v1` blur, opacity, fonts, and keybinds.
+- **Built-in Themes & Live YAML Reload** — Switch between 12 built-in theme presets (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, etc.), override any individual color, and hot-reload geometry, Wayland `ext-background-effect-v1` blur, opacity, fonts, and keybinds. Edit `~/.config/kite/config.yaml` anytime via `Ctrl+,` with `vim` recommended as your first-choice `$EDITOR`.
 - **Optional Modal Vim Mode** — Disabled by default (`vim.enabled: false`); opt into `Normal`, `Insert`, `Visual`, and `:ex` command modes with per-mode keybinds and non-overlapping shortcuts.
-- **Plugin Marketplace & `kite` CLI** — Discover, install, update, and configure plugins from the in-app `Plugin marketplace` or terminal, with official packages in [kite_plugins](https://github.com/Kabil777/kite_plugins).
 
 ---
 
@@ -97,7 +97,25 @@ cd kite
 bind = $mainMod, SPACE, exec, kite-shell
 ```
 
-**Sway / Niri**: bind a shortcut to `kite-shell` (or `kite`).
+**Sway** (`~/.config/sway/config`):
+```ini
+bindsym $mod+space exec kite-shell
+```
+
+**Niri** (`~/.config/niri/config.kdl`):
+```kdl
+binds {
+    Mod+Space { spawn "kite-shell"; }
+}
+```
+
+### Recommended Editor (`Ctrl+,`)
+
+Pressing `Ctrl+,` (or running `:set` in Vim mode) opens `~/.config/kite/config.yaml` in `$EDITOR` / `$VISUAL` inside your terminal (falling back to `xdg-open` if unset). **Vim** is the recommended first choice:
+
+```sh
+export EDITOR=vim   # or nvim
+```
 
 ---
 
@@ -108,9 +126,9 @@ bind = $mainMod, SPACE, exec, kite-shell
 | Prefix | Mode |
 | --- | --- |
 | `;` | Built-in Clipboard History |
-| `=` | Calculator & unit/currency/timezone conversions |
 | `?` | Web search suggestions |
 | `"` | Emoji & symbol grid |
+| *Plugin `prefix`* | Any prefix registered by a plugin (`plugin.json` `prefix` or `plugins.<id>.prefix`, e.g. `=` for Calculator) |
 
 ### Navigation & Actions
 
@@ -123,8 +141,101 @@ bind = $mainMod, SPACE, exec, kite-shell
 | `Ctrl+U` / `Ctrl+Shift+U` | Clear search input | `Ctrl+Shift+U` clears input (`Ctrl+U` scrolls half page up) |
 | `Ctrl+L` / `Ctrl+F` | Open filter menu | Open filter menu (`/` also opens filter menu) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+I` | Copy title / Copy result ID | Copy title / Copy result ID |
-| `Ctrl+,` | Edit `~/.config/kite/config.yaml` | Edit `~/.config/kite/config.yaml` |
+| `Ctrl+,` | Open `~/.config/kite/config.yaml` in `$EDITOR` (recommended: `vim`) | Open `~/.config/kite/config.yaml` in `$EDITOR` (`:set`, recommended: `vim`) |
 | `Esc` | Close popup, pop stage, or exit | Close popup, pop stage, or exit (`:` enters Ex mode) |
+
+---
+
+## Plugins
+
+KITE is built around a clean, out-of-process **API v2 plugin architecture**—all UI renders natively in Qt6 while plugins run as lightweight `stdin`/`stdout` JSON workers with zero Node.js or Electron bloat.
+
+### Install Official Plugins
+
+Browse and toggle plugins from **Plugin marketplace** inside `kite-shell`, or manage them from your terminal:
+
+```sh
+kite source refresh                                            # Refresh catalog indexes
+kite catalog list [--type <command|inline>]                    # List plugins from Kabil777/kite_plugins
+kite plugin install calculator --install-deps                  # Install plugin + system/Python deps
+kite plugin install wallpapers --install-deps                  # Works on Hyprland, Sway, Niri (via awww)
+kite plugin install gh:Kabil777/kite_plugins#plugins/gopass    # Sparse-checkout from a GitHub repo
+kite plugin update --build                                     # Update by plugin.json version & rebuild
+kite plugin list [--type <command|inline>]                     # Inspect installed/linked plugins & inline status
+kite plugin info gopass                                        # View metadata, type, config, and deps
+```
+
+Local symlinks in `~/.config/kite/plugin/<id>` take priority over catalog installs in `~/.local/share/kite/plugins/<id>` and are skipped by `kite plugin update`.
+
+### Catalog Reference (`catalogue.json`)
+
+KITE discovers remote or local plugins through schema-2 `catalogue.json` pointer indexes. On `kite source refresh`, KITE resolves each entry directly from the target's `plugin.json` and `config.yaml` into `~/.cache/kite/catalogs/`.
+
+A single `catalogue.json` can point to plugins in a multi-plugin repo, a standalone repo, or external GitHub repositories:
+
+```json
+{
+  "schema": 2,
+  "name": "community",
+  "plugins": {
+    "my-sub-plugin": "./plugins/my-sub-plugin",
+    "solo-plugin": ".",
+    "external-tool": "gh:owner/repo#plugins/external-tool"
+  }
+}
+```
+
+Add and query your own catalog source from the CLI (or via `catalogs:` in `~/.config/kite/config.yaml`):
+
+```sh
+kite source add community https://raw.githubusercontent.com/<owner>/<repo>/main/catalogue.json
+kite source list
+kite catalog list --source community
+kite catalog search <query>
+kite plugin install community/<id> --install-deps
+kite source remove community
+```
+
+### Build Your Own Plugin (Go, Rust, Zig, Python)
+
+Scaffold runnable API v2 plugins wired to KITE's native SDKs (compiled `go`, `rust`, and `zig` plugins build automatically into `~/.local/share/kite/bin/<id>` on install). Pass `--type command` (default **`Command`**) or `--type inline` (**`Command + Inline`** with declarative root-search triggers):
+
+```sh
+kite sdk install all
+kite sdk new my-plugin --lang go --type command --with-catalog --with-git
+kite sdk new my-calc --lang python --type inline --with-catalog --with-git
+kite plugin install ./my-plugin --build
+```
+
+**Or build with an AI Coding Agent (`kite-plugin` Skill):**
+```sh
+kite skill install kite-plugin          # installs to ~/.agents/skills/kite-plugin (add --local for ./.agents/skills)
+```
+
+See **[CLI Reference](docs/cli-refrence.md)**, **[Plugin Protocol v2](docs/PLUGIN_PROTOCOL.md)**, [JSON Schema](docs/kite-plugin-v2.schema.json), [`examples/`](examples/), and [Kabil777/kite_plugins](https://github.com/Kabil777/kite_plugins) (including its [Contributing Guide](https://github.com/Kabil777/kite_plugins/blob/main/CONTRIBUTING.md)).
+
+<details>
+<summary>Full `kite` CLI reference</summary>
+
+| Command | Description |
+| --- | --- |
+| `kite` / `kite launch` | Launch `kite-shell` |
+| `kite dmenu [options]` | Run in dmenu mode |
+| `kite pinentry` | Run GPG Assuan pinentry loop |
+| `kite clipboard-watch` | Run built-in Wayland clipboard watcher |
+| `kite clipboard [list\|pin\|delete\|clear]` | Manage built-in clipboard history |
+| `kite config [effective\|defaults\|path] [--json]` | Print full resolved/default config including all installed plugin values |
+| `kite theme list` | List built-in theme presets and active palette |
+| `kite source list\|add\|remove\|refresh` | Manage catalog sources |
+| `kite catalog list\|search [--type <command\|inline>]` | Browse, search, and filter catalog plugins by type |
+| `kite plugin list\|info\|config\|deps` | Inspect plugins (`--type`, `--enabled`, `--disabled`) and check/install dependencies |
+| `kite plugin install <id\|git-url\|gh:owner/repo\|path> [--build]` | Install from catalog, Git `#subpath`, or local path (compiles source plugins) |
+| `kite plugin update [id] [--build]` | Update installed plugins by comparing `plugin.json` versions |
+| `kite plugin uninstall <id>` | Remove an installed plugin |
+| `kite sdk list\|install\|uninstall\|path\|new` | Manage API v2 SDKs and scaffold `Command` / `Command + Inline` plugins (`--type`) |
+| `kite skill list\|install\|uninstall\|path` | Install, list, and remove AI agent skills (`~/.agents/skills` or `--local`) |
+
+</details>
 
 ---
 
@@ -170,52 +281,6 @@ KITE automatically configures `~/.gnupg/gpg-agent.conf` and `~/.config/pinentry/
 
 ---
 
-## Plugins, SDKs & `kite` CLI
-
-Install and manage plugins from the in-app **Plugin marketplace** or via the `kite` CLI. Local symlinks in `~/.config/kite/plugin/<id>` take priority over catalog installs in `~/.local/share/kite/plugins/<id>` and are skipped by updates.
-
-Plugins can be installed from configured catalogs, local paths, or any Git/GitHub repository (including monorepo `#subpath` sparse checkouts). Updates compare the installed `plugin.json` `"version"` directly against upstream (no Git tags needed), and compiled SDK plugins (`go`, `rust`, `zig`) build automatically into `~/.local/share/kite/bin/<id>` without requiring `"entrypoint"` in `plugin.json`:
-
-```sh
-kite source refresh                                    # Refresh catalog indexes
-kite catalog list                                      # List available plugins
-kite plugin install calculator                         # Install from catalog (--install-deps to resolve deps)
-kite plugin install gh:Kabil777/kite_plugins#plugins/calculator  # Sparse-checkout a monorepo subpath
-kite plugin update --build                             # Update by plugin.json version & rebuild compiled binaries
-kite plugin list                                       # List installed/linked plugins
-kite plugin info gopass                                # Inspect metadata, effective config, and dependencies
-kite sdk install all                                   # Install polyglot SDKs (go, rust, zig, python)
-kite sdk new my-plugin --lang go --with-catalog --with-git  # Scaffold plugin + catalogue.json + git repo
-kite config                                            # Print effective config with all defaults & plugin values
-kite theme list                                        # List built-in theme presets
-```
-
-KITE's API v2 plugin protocol supports declarative UI layouts (`list`, `list_detail`, `grid`, `strip` carousel, `emoji_grid`, and component `NodeView` forms) across `go`, `rust`, `zig`, and `python`. See **[CLI Reference](docs/cli-refrence.md)**, [docs/PLUGIN_PROTOCOL.md](docs/PLUGIN_PROTOCOL.md), [docs/kite-plugin-v2.schema.json](docs/kite-plugin-v2.schema.json), and [`examples/`](examples/).
-
-<details>
-<summary>Full CLI reference</summary>
-
-| Command | Description |
-| --- | --- |
-| `kite` / `kite launch` | Launch `kite-shell` |
-| `kite dmenu [options]` | Run in dmenu mode |
-| `kite pinentry` | Run GPG Assuan pinentry loop |
-| `kite clipboard-watch` | Run built-in Wayland clipboard watcher |
-| `kite clipboard [list\|pin\|delete\|clear]` | Manage built-in clipboard history |
-| `kite config [effective\|defaults\|path] [--json]` | Print full resolved/default config including all installed plugin values |
-| `kite theme list` | List built-in theme presets and active palette |
-| `kite source list\|add\|remove\|refresh` | Manage catalog sources |
-| `kite catalog list\|search` | Browse and search catalog plugins |
-| `kite plugin list\|info\|config\|deps` | Inspect plugins and check/install dependencies |
-| `kite plugin install <id\|git-url\|gh:owner/repo\|path> [--build]` | Install from catalog, Git `#subpath`, or local path (compiles source plugins) |
-| `kite plugin update [id] [--build]` | Update installed plugins by comparing `plugin.json` versions |
-| `kite plugin uninstall <id>` | Remove an installed plugin |
-| `kite sdk list\|install\|uninstall\|path\|new` | Manage API v2 language SDKs and scaffold new plugins |
-
-</details>
-
----
-
 ## Themes & Configuration
 
 Settings live in `~/.config/kite/config.yaml` (`XDG_CONFIG_HOME` supported) and are populated with all defaults from [src/defaults.yaml](src/defaults.yaml) on initial install or first run.
@@ -254,6 +319,13 @@ clipboard:
 vim:
   enabled: false # Set true to enable modal Vim keybindings
   start_mode: insert
+
+search:
+  inline:
+    enabled: true
+    provider: "" # Pin one Command + Inline plugin id (prevents overlaps)
+    priority: [] # Or order multiple inline plugins: [my-calc, calculator]
+    timeout_ms: 250
 ```
 
 Run `kite config` to inspect the complete effective YAML (including every core default and every installed plugin's resolved settings), or `kite config defaults` for raw built-in defaults.

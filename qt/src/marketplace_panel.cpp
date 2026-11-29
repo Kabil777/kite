@@ -204,13 +204,18 @@ void MarketplacePanel::applyTheme(const KiteTheme &theme)
 {
     m_theme = theme;
     if (!m_current.isEmpty()) {
-        rebuildContent();
+        m_draftValues = currentConfigValues();
+        rebuildContent(true);
     }
 }
 
 void MarketplacePanel::showMessage(const QString &msg)
 {
     m_current = QJsonObject();
+    m_baselineValues = QJsonObject();
+    m_draftValues = QJsonObject();
+    m_readers.clear();
+    m_unsavedBadge = nullptr;
     if (m_root) {
         layout()->removeWidget(m_root);
         m_root->deleteLater();
@@ -231,7 +236,60 @@ void MarketplacePanel::showMessage(const QString &msg)
 void MarketplacePanel::showPluginJson(const QJsonObject &info)
 {
     m_current = info;
-    rebuildContent();
+    m_baselineValues = QJsonObject();
+    m_draftValues = QJsonObject();
+    rebuildContent(false);
+}
+
+QJsonObject MarketplacePanel::defaultConfigValues() const
+{
+    return m_current.value(QStringLiteral("default_config")).toObject();
+}
+
+QJsonObject MarketplacePanel::currentConfigValues() const
+{
+    QJsonObject next = m_draftValues.isEmpty()
+        ? m_current.value(QStringLiteral("merged_config")).toObject()
+        : m_draftValues;
+    for (const auto &entry : m_readers) {
+        next.insert(entry.first, entry.second());
+    }
+    return next;
+}
+
+bool MarketplacePanel::hasUnsavedChanges() const
+{
+    if (m_current.isEmpty() || !m_current.value(QStringLiteral("installed")).toBool(false) || m_readers.empty()) {
+        return false;
+    }
+    const QJsonObject cur = currentConfigValues();
+    for (const auto &entry : m_readers) {
+        if (cur.value(entry.first) != m_baselineValues.value(entry.first)) {
+            return true;
+        }
+    }
+    for (auto it = m_draftValues.constBegin(); it != m_draftValues.constEnd(); ++it) {
+        if (m_baselineValues.contains(it.key()) && cur.value(it.key()) != m_baselineValues.value(it.key())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MarketplacePanel::saveCurrentConfig()
+{
+    const QString pid = m_current.value(QStringLiteral("id")).toString();
+    if (pid.isEmpty()) return;
+    emit saveConfigRequested(pid, currentConfigValues(), defaultConfigValues());
+}
+
+void MarketplacePanel::updateDirtyBadge()
+{
+    const bool dirty = hasUnsavedChanges();
+    if (m_unsavedBadge) {
+        m_unsavedBadge->setVisible(dirty);
+    }
+    emit dirtyChanged(dirty);
 }
 
 bool MarketplacePanel::eventFilter(QObject *obj, QEvent *ev)
@@ -264,8 +322,10 @@ void MarketplacePanel::installEscFilterRecursively(QWidget *root)
     }
 }
 
-void MarketplacePanel::rebuildContent()
+void MarketplacePanel::rebuildContent(bool preserveDraft)
 {
+    m_readers.clear();
+    m_unsavedBadge = nullptr;
     if (m_root) {
         layout()->removeWidget(m_root);
         m_root->deleteLater();
@@ -293,7 +353,8 @@ void MarketplacePanel::rebuildContent()
     const QString updateAvail = m_current.value(QStringLiteral("update_available")).toString();
     const QString catalogTarget = m_current.value(QStringLiteral("catalog_target")).toString();
     const QJsonObject defaultCfg = m_current.value(QStringLiteral("default_config")).toObject();
-    const QJsonObject mergedCfg = m_current.value(QStringLiteral("merged_config")).toObject();
+    const QJsonObject diskMergedCfg = m_current.value(QStringLiteral("merged_config")).toObject();
+    const QJsonObject mergedCfg = (preserveDraft && !m_draftValues.isEmpty()) ? m_draftValues : diskMergedCfg;
     const QJsonArray fields = m_current.value(QStringLiteral("fields")).toArray();
     const QJsonArray requiresArr = m_current.value(QStringLiteral("requires")).toArray();
 
@@ -367,7 +428,7 @@ void MarketplacePanel::rebuildContent()
     heroActions->setSpacing(10);
     if (installed) {
         auto *pill = new QLabel(enabled ? QStringLiteral("\uf058  Installed") : QStringLiteral("\uf05e  Disabled"), heroWrap);
-        pill->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::DemiBold));
+        pill->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::DemiBold));
         if (enabled) {
             pill->setStyleSheet(QStringLiteral(
                 "background: rgba(120, 200, 130, 0.14); border: 1px solid rgba(120, 200, 130, 0.42); color: #8ce09a; border-radius: 7px; padding: 4px 11px;"));
@@ -392,15 +453,6 @@ void MarketplacePanel::rebuildContent()
             updBtn->setStyleSheet(btnPrimaryCss);
             connect(updBtn, &QPushButton::clicked, this, [this, pid]() { emit updateRequested(pid); });
             heroActions->addWidget(updBtn, 0, Qt::AlignVCenter);
-        }
-
-        if (!isSymlink) {
-            auto *unBtn = new QPushButton(QStringLiteral("Uninstall"), heroWrap);
-            unBtn->setFocusPolicy(Qt::NoFocus);
-            unBtn->setCursor(Qt::PointingHandCursor);
-            unBtn->setStyleSheet(btnDangerCss);
-            connect(unBtn, &QPushButton::clicked, this, [this, pid]() { emit uninstallRequested(pid); });
-            heroActions->addWidget(unBtn, 0, Qt::AlignVCenter);
         }
     } else if (!catalogTarget.isEmpty()) {
         auto *instBtn = new QPushButton(QStringLiteral("Install Plugin"), heroWrap);
@@ -457,7 +509,7 @@ void MarketplacePanel::rebuildContent()
 
     auto *descLbl = new QLabel(desc.isEmpty() ? QStringLiteral("No description provided.") : desc, leftBox);
     descLbl->setWordWrap(true);
-    descLbl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 14, QFont::Normal));
+    descLbl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 14, QFont::Normal));
     descLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
     leftLay->addWidget(descLbl);
     leftLay->addSpacing(16);
@@ -481,7 +533,7 @@ void MarketplacePanel::rebuildContent()
     cmdIcon->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
     cmdRow->addWidget(cmdIcon);
     auto *cmdTitle = new QLabel(QStringLiteral("Search ") + name, leftBox);
-    cmdTitle->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 14, QFont::DemiBold));
+    cmdTitle->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 14, QFont::DemiBold));
     cmdTitle->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
     cmdRow->addWidget(cmdTitle, 1);
     leftLay->addLayout(cmdRow);
@@ -493,7 +545,7 @@ void MarketplacePanel::rebuildContent()
         if (fields.isEmpty()) {
             leftLay->addSpacing(14);
             auto *noneLbl = new QLabel(QStringLiteral("This plugin has no configurable options."), leftBox);
-            noneLbl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 13, QFont::Normal));
+            noneLbl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 13, QFont::Normal));
             noneLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(KiteTheme::withAlpha(m_theme.text, 0.50).name(QColor::HexArgb)));
             leftLay->addWidget(noneLbl);
         } else {
@@ -506,7 +558,7 @@ void MarketplacePanel::rebuildContent()
             prefHdr->addWidget(prefTitle);
 
             auto *cap = new QLabel(QStringLiteral("· config.yaml"), leftBox);
-            cap->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Medium));
+            cap->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Medium));
             cap->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(KiteTheme::withAlpha(m_theme.text, 0.42).name(QColor::HexArgb)));
             prefHdr->addWidget(cap, 1);
 
@@ -522,8 +574,9 @@ void MarketplacePanel::rebuildContent()
                 advChk->setStyleSheet(QStringLiteral("QCheckBox { color: %1; background: transparent; font-size: 12px; } QCheckBox:hover { color: %2; }")
                                           .arg(KiteTheme::withAlpha(m_theme.text, 0.65).name(QColor::HexArgb), m_theme.text.name()));
                 connect(advChk, &QCheckBox::toggled, this, [this](bool on) {
+                    m_draftValues = currentConfigValues();
                     m_showAdvanced = on;
-                    rebuildContent();
+                    rebuildContent(true);
                 });
                 prefHdr->addWidget(advChk);
             }
@@ -600,13 +653,13 @@ void MarketplacePanel::rebuildContent()
                 auto *lblRow = new QHBoxLayout();
                 lblRow->setSpacing(8);
                 auto *lbl = new QLabel(label, rowWidget);
-                lbl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 14, QFont::DemiBold));
+                lbl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 14, QFont::DemiBold));
                 lbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
                 lbl->setWordWrap(true);
                 lblRow->addWidget(lbl);
                 if (isOverridden) {
                     auto *mod = new QLabel(QStringLiteral("Modified"), rowWidget);
-                    mod->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 11, QFont::DemiBold));
+                    mod->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 11, QFont::DemiBold));
                     mod->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.accent.name()));
                     lblRow->addWidget(mod);
                 }
@@ -616,7 +669,7 @@ void MarketplacePanel::rebuildContent()
                 if (!help.isEmpty()) {
                     auto *hl = new QLabel(help, rowWidget);
                     hl->setWordWrap(true);
-                    hl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Normal));
+                    hl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Normal));
                     hl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(KiteTheme::withAlpha(m_theme.text, 0.50).name(QColor::HexArgb)));
                     leftCol->addWidget(hl);
                 }
@@ -624,6 +677,7 @@ void MarketplacePanel::rebuildContent()
 
                 if (ftype == QLatin1String("boolean") || ftype == QLatin1String("bool")) {
                     auto *sw = new KiteToggleSwitch(curVal.toBool(false), m_theme.accent, m_theme.text, rowWidget);
+                    connect(sw, &KiteToggleSwitch::toggled, this, [this](bool) { updateDirtyBadge(); });
                     const bool wasNull = curVal.isNull();
                     const bool defIsNull = defVal.isNull();
                     readers->push_back({key, [sw, optional, wasNull, defIsNull]() {
@@ -650,6 +704,7 @@ void MarketplacePanel::rebuildContent()
                         const int idx = cb->findText(curVal.toString());
                         if (idx >= 0) cb->setCurrentIndex(idx);
                     }
+                    connect(cb, &QComboBox::currentIndexChanged, this, [this](int) { updateDirtyBadge(); });
                     readers->push_back({key, [cb, optional]() {
                         if (optional && cb->currentIndex() == 0) return QJsonValue(QJsonValue::Null);
                         return QJsonValue(cb->currentText());
@@ -661,6 +716,7 @@ void MarketplacePanel::rebuildContent()
                     le->setStyleSheet(inputCss);
                     le->setFixedWidth(120);
                     le->setPlaceholderText(optional ? QStringLiteral("Default") : valueToDisplayString(defVal));
+                    connect(le, &QLineEdit::textChanged, this, [this](const QString &) { updateDirtyBadge(); });
                     const bool isInt = f.value(QStringLiteral("integer")).toBool(false);
                     const bool hasMin = f.contains(QStringLiteral("min"));
                     const bool hasMax = f.contains(QStringLiteral("max"));
@@ -716,7 +772,7 @@ void MarketplacePanel::rebuildContent()
                             cLay->setContentsMargins(10, 3, 4, 3);
                             cLay->setSpacing(6);
                             auto *pLbl = new QLabel(stateList->at(i), chip);
-                            pLbl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Normal));
+                            pLbl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Normal));
                             pLbl->setStyleSheet(QStringLiteral("background: transparent; border: none; color: %1;")
                                                     .arg(KiteTheme::withAlpha(m_theme.text, 0.88).name(QColor::HexArgb)));
                             cLay->addWidget(pLbl, 1);
@@ -729,10 +785,11 @@ void MarketplacePanel::rebuildContent()
                                 "QPushButton { background: transparent; border: none; border-radius: 5px; color: %1; font-size: 14px; font-weight: 600; }"
                                 "QPushButton:hover { background: rgba(235, 95, 85, 0.16); color: #f28b82; }")
                                                   .arg(KiteTheme::withAlpha(m_theme.text, 0.50).name(QColor::HexArgb)));
-                            connect(rm, &QPushButton::clicked, itemsContainer, [stateList, rebuildChips, i]() {
+                            connect(rm, &QPushButton::clicked, itemsContainer, [this, stateList, rebuildChips, i]() {
                                 if (i >= 0 && i < stateList->size()) {
                                     stateList->removeAt(i);
                                     (*rebuildChips)();
+                                    updateDirtyBadge();
                                 }
                             });
                             cLay->addWidget(rm);
@@ -747,18 +804,20 @@ void MarketplacePanel::rebuildContent()
                     auto *addLe = new QLineEdit(rowWidget);
                     addLe->setStyleSheet(inputCss);
                     addLe->setPlaceholderText(placeholder.isEmpty() ? QStringLiteral("~/Pictures/Wallpapers") : placeholder);
+                    connect(addLe, &QLineEdit::textChanged, this, [this](const QString &) { updateDirtyBadge(); });
                     addRow->addWidget(addLe, 1);
 
                     auto *addBtn = new QPushButton(QStringLiteral("Add"), rowWidget);
                     addBtn->setFocusPolicy(Qt::NoFocus);
                     addBtn->setCursor(Qt::PointingHandCursor);
                     addBtn->setStyleSheet(btnSubtleCss);
-                    connect(addBtn, &QPushButton::clicked, rowWidget, [addLe, stateList, rebuildChips]() {
+                    connect(addBtn, &QPushButton::clicked, rowWidget, [this, addLe, stateList, rebuildChips]() {
                         const QString t = addLe->text().trimmed();
                         if (!t.isEmpty()) {
                             if (!stateList->contains(t)) stateList->append(t);
                             addLe->clear();
                             (*rebuildChips)();
+                            updateDirtyBadge();
                         }
                     });
                     addRow->addWidget(addBtn);
@@ -783,10 +842,11 @@ void MarketplacePanel::rebuildContent()
                     le->setStyleSheet(inputCss);
                     le->setFixedWidth(120);
                     le->setPlaceholderText(placeholder.isEmpty() ? QStringLiteral("#RRGGBB") : placeholder);
-                    connect(le, &QLineEdit::textChanged, swatch, [swatch](const QString &txt) {
+                    connect(le, &QLineEdit::textChanged, swatch, [this, swatch](const QString &txt) {
                         if (auto c = KiteUiUtil::parseColorString(txt.trimmed())) {
                             swatch->setColor(*c);
                         }
+                        updateDirtyBadge();
                     });
                     cWrap->addWidget(le);
                     top->addLayout(cWrap);
@@ -806,6 +866,7 @@ void MarketplacePanel::rebuildContent()
                     if (ftype == QLatin1String("password")) {
                         le->setEchoMode(QLineEdit::Password);
                     }
+                    connect(le, &QLineEdit::textChanged, this, [this](const QString &) { updateDirtyBadge(); });
                     readers->push_back({key, [le, optional]() {
                         const QString t = le->text().trimmed();
                         if (t.isEmpty() && optional) return QJsonValue(QJsonValue::Null);
@@ -818,6 +879,13 @@ void MarketplacePanel::rebuildContent()
                 leftLay->addWidget(rowWidget);
             }
 
+            for (const auto &entry : *readers) {
+                m_readers.emplace_back(entry.key, entry.read);
+                if (!preserveDraft || !m_baselineValues.contains(entry.key)) {
+                    m_baselineValues.insert(entry.key, entry.read());
+                }
+            }
+
             leftLay->addSpacing(12);
             leftLay->addWidget(makeHLine(KiteTheme::withAlpha(m_theme.text, 0.10)));
             leftLay->addSpacing(14);
@@ -828,13 +896,7 @@ void MarketplacePanel::rebuildContent()
             saveBtn->setFocusPolicy(Qt::NoFocus);
             saveBtn->setCursor(Qt::PointingHandCursor);
             saveBtn->setStyleSheet(btnPrimaryCss);
-            connect(saveBtn, &QPushButton::clicked, this, [this, pid, mergedCfg, defaultCfg, readers]() {
-                QJsonObject next = mergedCfg;
-                for (const auto &entry : *readers) {
-                    next.insert(entry.key, entry.read());
-                }
-                emit saveConfigRequested(pid, next, defaultCfg);
-            });
+            connect(saveBtn, &QPushButton::clicked, this, [this]() { saveCurrentConfig(); });
             btns->addWidget(saveBtn);
 
             if (anyOverridden) {
@@ -852,15 +914,23 @@ void MarketplacePanel::rebuildContent()
             openYamlBtn->setStyleSheet(btnSubtleCss);
             connect(openYamlBtn, &QPushButton::clicked, this, [this]() { emit openConfigFileRequested(); });
             btns->addWidget(openYamlBtn);
+
+            m_unsavedBadge = new QLabel(QStringLiteral("Unsaved changes"), leftBox);
+            m_unsavedBadge->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 11, QFont::DemiBold));
+            m_unsavedBadge->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.accent.name()));
+            m_unsavedBadge->setVisible(false);
+            btns->addWidget(m_unsavedBadge);
+
             btns->addStretch(1);
             leftLay->addLayout(btns);
+            updateDirtyBadge();
         }
     } else {
         leftLay->addWidget(makeHLine(KiteTheme::withAlpha(m_theme.text, 0.10)));
         leftLay->addSpacing(14);
         auto *note = new QLabel(QStringLiteral("Install this plugin to customize its preferences in config.yaml."), leftBox);
         note->setWordWrap(true);
-        note->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Normal));
+        note->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Normal));
         note->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(KiteTheme::withAlpha(m_theme.text, 0.50).name(QColor::HexArgb)));
         leftLay->addWidget(note);
     }
@@ -894,7 +964,7 @@ void MarketplacePanel::rebuildContent()
 
         auto *v = new QLabel(val, rightBox);
         v->setWordWrap(true);
-        v->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 13, QFont::Medium));
+        v->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 13, QFont::Medium));
         v->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
         blk->addWidget(v);
         rightLay->addLayout(blk);
@@ -903,6 +973,9 @@ void MarketplacePanel::rebuildContent()
     const QString statusSummary = installed ? (enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled"))
                                             : QStringLiteral("Not installed");
     addMetaBlock(QStringLiteral("Status"), statusSummary);
+
+    const QString typeLabel = m_current.value(QStringLiteral("plugin_type_label")).toString(QStringLiteral("Command"));
+    addMetaBlock(QStringLiteral("Type"), typeLabel);
 
     const QString verVal = (version.isEmpty() || version.compare(QStringLiteral("local"), Qt::CaseInsensitive) == 0)
         ? QStringLiteral("Local")
@@ -927,7 +1000,7 @@ void MarketplacePanel::rebuildContent()
         row->addWidget(av);
 
         auto *n = new QLabel(author, rightBox);
-        n->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 13, QFont::Medium));
+        n->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 13, QFont::Medium));
         n->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
         row->addWidget(n, 1);
         cBlk->addLayout(row);
@@ -968,7 +1041,7 @@ void MarketplacePanel::rebuildContent()
         }
         auto *v = new QLabel(parts.join(QStringLiteral(", ")), rightBox);
         v->setWordWrap(true);
-        v->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 13, QFont::Medium));
+        v->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 13, QFont::Medium));
         v->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
                              .arg(anyMissing ? QStringLiteral("#f28b82") : m_theme.text.name()));
         reqBlk->addWidget(v);
@@ -976,7 +1049,7 @@ void MarketplacePanel::rebuildContent()
         if (anyMissing) {
             auto *hint = new QLabel(QStringLiteral("Install in terminal:\nkite plugin deps ") + pid + QStringLiteral(" --install"), rightBox);
             hint->setWordWrap(true);
-            hint->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Normal));
+            hint->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Normal));
             hint->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(KiteTheme::withAlpha(m_theme.text, 0.50).name(QColor::HexArgb)));
             reqBlk->addWidget(hint);
         }

@@ -1,4 +1,5 @@
 /target
+/.cargo/
 /qt/build
 /sdk/rust/target
 /sdk/rust/Cargo.lock

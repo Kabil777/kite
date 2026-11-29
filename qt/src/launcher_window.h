@@ -11,6 +11,7 @@
 #include "markdown_view.h"
 #include "marketplace_panel.h"
 #include "node_view.h"
+#include "popup_overlay.h"
 #include "result_delegate.h"
 #include "result_model.h"
 #include "search_bar.h"
@@ -80,7 +81,8 @@ private:
         const QJsonValue &value,
         const QJsonObject &inputs);
     void ensureFilterMenu();
-    void ensureToastLabel();
+    void ensureToastPopup();
+    void ensureConfirmPopup();
     void toggleFilterMenu(bool forceOpen = false);
     void applyThemeToAll(const KiteTheme &next);
     void refreshRootList(const QString &query);
@@ -90,6 +92,9 @@ private:
     void presentResults(const QVector<KiteResultItem> &items, ViewMode mode, const QString &emptyHint);
     void pushStage(const QString &pluginId, const QString &initialQuery, const QString &filesDir);
     void popStage();
+    void requestPopStage();
+    bool saveMarketplaceConfig(const QString &pid, const QJsonObject &values, const QJsonObject &defaults);
+    void requestMarketplaceUninstall(const QString &pid, const QString &displayName);
     void runQueryForStage(const QString &pluginId, const QString &query, const QString &filesDir);
     void scheduleClipboardPreview();
     void applyClipboardFilter(int idx);
@@ -150,7 +155,8 @@ private:
     FooterBar *m_footerBar = nullptr;
     ActionPalette *m_actionPalette = nullptr;
     FilterMenu *m_filterMenu = nullptr;
-    QLabel *m_toastLbl = nullptr;
+    ToastPopup *m_toastPopup = nullptr;
+    ConfirmPopup *m_confirmPopup = nullptr;
     ThumbnailCache *m_thumbs = nullptr;
 
     QVector<KiteStage> m_stages;
@@ -174,6 +180,5 @@ private:
     QTimer *m_debounceTimer = nullptr;
     QTimer *m_previewTimer = nullptr;
     QTimer *m_watcherTimer = nullptr;
-    QTimer *m_toastTimer = nullptr;
     QString m_pendingQuery;
 };

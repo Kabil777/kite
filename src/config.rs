@@ -55,11 +55,55 @@ impl Default for WindowConfig {
     }
 }
 
+fn default_sans_font_family() -> String { "Adwaita Sans".to_string() }
+fn default_mono_font_family() -> String { "JetBrainsMono Nerd Font".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontsConfig {
+    #[serde(default = "default_sans_font_family")]
+    pub sans: String,
+    #[serde(default = "default_mono_font_family")]
+    pub mono: String,
+}
+
+impl Default for FontsConfig {
+    fn default() -> Self {
+        Self {
+            sans: default_sans_font_family(),
+            mono: default_mono_font_family(),
+        }
+    }
+}
+
 fn default_search_height() -> i32 { 72 }
 fn default_search_padding() -> i32 { 18 }
-fn default_search_font_family() -> String { "Adwaita Sans".to_string() }
+fn default_search_font_family() -> String { default_mono_font_family() }
 fn default_search_font_size() -> i32 { 20 }
 fn default_search_placeholder() -> String { "Search for apps and commands…".to_string() }
+fn default_inline_timeout_ms() -> u64 { 250 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchInlineConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub priority: Vec<String>,
+    #[serde(default = "default_inline_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl Default for SearchInlineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: String::new(),
+            priority: Vec::new(),
+            timeout_ms: default_inline_timeout_ms(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
@@ -73,6 +117,8 @@ pub struct SearchConfig {
     pub font_size: i32,
     #[serde(default = "default_search_placeholder")]
     pub placeholder: String,
+    #[serde(default)]
+    pub inline: SearchInlineConfig,
 }
 
 impl Default for SearchConfig {
@@ -83,6 +129,7 @@ impl Default for SearchConfig {
             font_family: default_search_font_family(),
             font_size: default_search_font_size(),
             placeholder: default_search_placeholder(),
+            inline: SearchInlineConfig::default(),
         }
     }
 }
@@ -261,6 +308,14 @@ pub struct PluginEntry {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub shortcut: Option<String>,
+    #[serde(default)]
+    pub inline: Option<bool>,
+    #[serde(default)]
+    pub inline_priority: Option<i32>,
+    #[serde(default)]
     pub config: serde_json::Value,
 }
 
@@ -388,6 +443,8 @@ impl Default for ClipboardConfig {
 pub struct KiteConfig {
     #[serde(default)]
     pub window: WindowConfig,
+    #[serde(default)]
+    pub fonts: FontsConfig,
     #[serde(default)]
     pub search: SearchConfig,
     #[serde(default)]
@@ -533,6 +590,35 @@ pub(crate) fn load_config_from_str(user_str: Option<&str>) -> KiteConfig {
     }
 
     let mut cfg: KiteConfig = serde_yaml::from_value(root).unwrap_or_default();
+    if let Some(u) = parsed_user.as_ref().and_then(|v| v.as_mapping()) {
+        let fonts_key = serde_yaml::Value::String("fonts".to_string());
+        let search_key = serde_yaml::Value::String("search".to_string());
+        let results_key = serde_yaml::Value::String("results".to_string());
+        let ff_key = serde_yaml::Value::String("font_family".to_string());
+        let mono_key = serde_yaml::Value::String("mono".to_string());
+        let custom_mono = u
+            .get(&fonts_key)
+            .and_then(|v| v.as_mapping())
+            .and_then(|m| m.get(&mono_key))
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if custom_mono {
+            let has_search_ff = u
+                .get(&search_key)
+                .and_then(|v| v.as_mapping())
+                .is_some_and(|m| m.contains_key(&ff_key));
+            let has_results_ff = u
+                .get(&results_key)
+                .and_then(|v| v.as_mapping())
+                .is_some_and(|m| m.contains_key(&ff_key));
+            if !has_search_ff {
+                cfg.search.font_family = cfg.fonts.mono.clone();
+            }
+            if !has_results_ff {
+                cfg.results.font_family = cfg.fonts.mono.clone();
+            }
+        }
+    }
     apply_theme_and_color_overrides(&mut cfg, parsed_user.as_ref());
     if !has_top_level_vim {
         apply_legacy_vim_plugin_fallback(&mut cfg);
@@ -1325,6 +1411,27 @@ mod tests {
         );
         assert_eq!(parsed.catalogs.len(), 1);
         assert_eq!(parsed.catalogs[0].name, "official");
+        assert_eq!(parsed.fonts.sans, "Adwaita Sans");
+        assert_eq!(parsed.fonts.mono, "JetBrainsMono Nerd Font");
+        assert_eq!(parsed.search.font_family, "JetBrainsMono Nerd Font");
+        assert_eq!(parsed.results.font_family, "JetBrainsMono Nerd Font");
+    }
+
+    #[test]
+    fn test_fonts_sans_and_mono_overrides() {
+        let parsed = load_config_from_str(Some(
+            "fonts:\n  sans: Inter\n  mono: FiraCode Nerd Font\n",
+        ));
+        assert_eq!(parsed.fonts.sans, "Inter");
+        assert_eq!(parsed.fonts.mono, "FiraCode Nerd Font");
+        assert_eq!(parsed.search.font_family, "FiraCode Nerd Font");
+        assert_eq!(parsed.results.font_family, "FiraCode Nerd Font");
+
+        let explicit = load_config_from_str(Some(
+            "fonts:\n  sans: Inter\n  mono: FiraCode Nerd Font\nsearch:\n  font_family: Iosevka\n",
+        ));
+        assert_eq!(explicit.search.font_family, "Iosevka");
+        assert_eq!(explicit.results.font_family, "FiraCode Nerd Font");
     }
 
     #[test]
@@ -1346,6 +1453,23 @@ mod tests {
     }
 
     #[test]
+    fn test_search_inline_config_defaults_and_overrides() {
+        let def = load_config_from_str(None);
+        assert!(def.search.inline.enabled);
+        assert_eq!(def.search.inline.provider, "");
+        assert!(def.search.inline.priority.is_empty());
+        assert_eq!(def.search.inline.timeout_ms, 250);
+
+        let custom = load_config_from_str(Some(
+            "search:\n  inline:\n    enabled: true\n    provider: calculator\n    priority:\n      - dev-calc\n      - calculator\n    timeout_ms: 150\n",
+        ));
+        assert!(custom.search.inline.enabled);
+        assert_eq!(custom.search.inline.provider, "calculator");
+        assert_eq!(custom.search.inline.priority, vec!["dev-calc", "calculator"]);
+        assert_eq!(custom.search.inline.timeout_ms, 150);
+    }
+
+    #[test]
     fn test_plugin_default_merge_overrides() {
         let tmp = std::env::temp_dir().join("kite-plugin-cfg-test");
         let _ = fs::remove_dir_all(&tmp);
@@ -1362,6 +1486,7 @@ mod tests {
             PluginEntry {
                 enabled: Some(false),
                 config: serde_json::json!({ "store": "work" }),
+                ..Default::default()
             },
         );
         let (enabled, merged) = effective_plugin_config("demo", &tmp, Some(&cfg));

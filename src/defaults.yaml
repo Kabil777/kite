@@ -7,12 +7,22 @@ window:
   opacity: 0.92
   # Enable compositor background blur (Wayland ext-background-effect-v1; requires opacity < 1.0)
   blur: true
+fonts:
+  sans: Adwaita Sans
+  mono: JetBrainsMono Nerd Font
 search:
   height: 72
   padding: 18
-  font_family: Adwaita Sans
+  font_family: JetBrainsMono Nerd Font
   font_size: 20
   placeholder: Search for apps and commands…
+  inline:
+    enabled: true
+    # Optional: pin a single Command + Inline plugin id (disables all others).
+    provider: ""
+    # Optional: ordered precedence when multiple Command + Inline plugins match.
+    priority: []
+    timeout_ms: 250
 results:
   row_height: 48
   # inline = title + description on one line; stacked = original two-line rows.
@@ -81,8 +91,6 @@ favorites: []
 aliases: []
 # aliases:
 #   - {id: 'cmd:clipboard', alias: cb}
-gopass:
-  store: '' # legacy default; prefer plugins.gopass.config.store
 catalogs:
   - name: official
     url: https://raw.githubusercontent.com/Kabil777/kite_plugins/main/catalogue.json

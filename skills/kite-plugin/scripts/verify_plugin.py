@@ -52,6 +52,34 @@ def validate_manifest(plugin_dir: Path) -> tuple[dict, list[str], list[str]]:
     elif entrypoint is None and command is None and not (plugin_dir / "__init__.py").is_file():
         errors.append("Must specify 'sdk', 'entrypoint', 'command', or provide '__init__.py'")
 
+    ptype = manifest.get("plugin_type")
+    if ptype is not None and ptype not in ("command", "command+inline"):
+        errors.append(f"Unsupported plugin_type {ptype!r}; expected 'command' or 'command+inline'")
+    if "role" in manifest:
+        warnings.append("Deprecated 'role' field; prefer 'plugin_type' ('command' or 'command+inline')")
+
+    inline_cfg = manifest.get("inline")
+    if inline_cfg is not None:
+        if not isinstance(inline_cfg, dict):
+            errors.append("plugin.json 'inline' must be an object")
+        else:
+            triggers = inline_cfg.get("triggers")
+            if not isinstance(triggers, dict):
+                errors.append("plugin.json 'inline.triggers' must be an object")
+            else:
+                has_any = False
+                for key in ("starts_with", "contains_any", "keywords", "digit_with_any"):
+                    val = triggers.get(key)
+                    if val is not None:
+                        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                            errors.append(f"inline.triggers.{key} must be a list of strings")
+                        elif any(x.strip() for x in val):
+                            has_any = True
+                if "require_digit" in triggers and not isinstance(triggers["require_digit"], bool):
+                    errors.append("inline.triggers.require_digit must be a boolean")
+                if inline_cfg.get("enabled", True) and not has_any:
+                    warnings.append("inline.enabled is true but triggers have no patterns; inline queries will never match")
+
     for doc_name in ("README.md", "HOWTO.md", "config.yaml"):
         if not (plugin_dir / doc_name).is_file():
             warnings.append(f"Recommended file missing: {doc_name}")
@@ -59,7 +87,7 @@ def validate_manifest(plugin_dir: Path) -> tuple[dict, list[str], list[str]]:
     return manifest, errors, warnings
 
 
-def probe_ndjson(plugin_dir: Path, manifest: dict, query: str) -> list[str]:
+def probe_ndjson(plugin_dir: Path, manifest: dict, query: str, op: str = "search") -> list[str]:
     errors: list[str] = []
     entrypoint = manifest.get("entrypoint")
     sdk = manifest.get("sdk")
@@ -97,7 +125,7 @@ def probe_ndjson(plugin_dir: Path, manifest: dict, query: str) -> list[str]:
     env.setdefault("KITE_PLUGIN_ID", plugin_id)
     env.setdefault("KITE_PLUGIN_DIR", str(plugin_dir))
 
-    payload = json.dumps({"op": "search", "query": query, "settings": {}}) + "\n"
+    payload = json.dumps({"op": op, "query": query, "settings": {}}) + "\n"
     try:
         proc = subprocess.run(
             cmd,
@@ -134,6 +162,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Validate a KITE plugin directory.")
     parser.add_argument("plugin_dir", type=Path, help="Path to plugin directory")
     parser.add_argument("--run", action="store_true", help="Send a sample NDJSON search request")
+    parser.add_argument("--inline", action="store_true", help="Probe op='inline' instead of op='search' with --run")
     parser.add_argument("--query", default="", help="Search query used with --run")
     args = parser.parse_args()
 
@@ -141,7 +170,7 @@ def main() -> int:
     manifest, errors, warnings = validate_manifest(plugin_dir)
 
     if args.run and not errors:
-        errors.extend(probe_ndjson(plugin_dir, manifest, args.query))
+        errors.extend(probe_ndjson(plugin_dir, manifest, args.query, op="inline" if args.inline else "search"))
 
     for warn in warnings:
         print(f"WARN: {warn}", file=sys.stderr)

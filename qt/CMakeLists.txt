@@ -71,6 +71,8 @@ add_executable(kite-shell-qt
     src/markdown_view.cpp
     src/marketplace_panel.h
     src/marketplace_panel.cpp
+    src/popup_overlay.h
+    src/popup_overlay.cpp
     src/node_view.h
     src/node_view.cpp
     src/launcher_window.h

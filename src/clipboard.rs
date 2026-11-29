@@ -578,6 +578,33 @@ pub fn list_items(subquery: &str, cfg: &ClipboardConfig) -> Result<Vec<ResultIte
     list_items_at(&clipboard_dir(), subquery, cfg)
 }
 
+/// Returns up to `limit` most recent non-empty text entries (newest first) without creating a DB.
+pub fn recent_text_entries_at(dir: &Path, limit: usize) -> Vec<String> {
+    if limit == 0 || !dir.join("history.sqlite").is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = open_db_at(dir) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT text_content
+         FROM clipboard_items
+         WHERE text_content IS NOT NULL AND text_content != ''
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ?1",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))
+        .ok()
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+}
+
+pub fn recent_text_entries(limit: usize) -> Vec<String> {
+    recent_text_entries_at(&clipboard_dir(), limit)
+}
+
 fn load_entry_bytes_at(
     dir: &Path,
     conn: &Connection,
@@ -1064,6 +1091,15 @@ mod tests {
         assert!(items[0].is_favorite);
         assert_eq!(items[0].subtitle, "Pinned · Color");
         assert_eq!(items[1].subtitle, "Link");
+
+        let recent = recent_text_entries_at(&tmp, 9);
+        assert_eq!(
+            recent,
+            vec![
+                "https://github.com/typecraft-dev/oma-cast".to_string(),
+                "#8fb9ff".to_string()
+            ]
+        );
 
         // Preview works
         let prev = preview_item_at(&tmp, &id1.to_string()).unwrap();

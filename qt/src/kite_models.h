@@ -478,7 +478,6 @@ inline std::optional<QColor> parseColorString(const QString &raw)
 inline QString emptyHintForPlugin(const QString &pid)
 {
     if (pid == QLatin1String("web")) return QStringLiteral("Type to search the web");
-    if (pid == QLatin1String("math") || pid == QLatin1String("calculator")) return QStringLiteral("Type a calculation to begin");
     if (pid == QLatin1String("windows")) return QStringLiteral("No open windows");
     if (pid == QLatin1String("files")) return QStringLiteral("This folder is empty");
     if (pid == QLatin1String("clipboard")) return QStringLiteral("No clipboard items");
@@ -494,7 +493,6 @@ inline QString placeholderForPlugin(const QString &pid)
     if (pid == QLatin1String("windows")) return QStringLiteral("Switch to window…");
     if (pid == QLatin1String("emoji")) return QStringLiteral("Search emoji…");
     if (pid == QLatin1String("files")) return QStringLiteral("Filter files…");
-    if (pid == QLatin1String("math") || pid == QLatin1String("calculator")) return QStringLiteral("Type a calculation…");
     if (pid == QLatin1String("web")) return QStringLiteral("Search the web…");
     if (pid == QLatin1String("marketplace")) return QStringLiteral("Search plugins…");
     return QStringLiteral("Search ") + pid + QStringLiteral("…");

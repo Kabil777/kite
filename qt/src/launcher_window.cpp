@@ -32,6 +32,33 @@ static QString selectedItemCopyText(const KiteResultItem &it)
     return it.title;
 }
 
+static QVector<KiteResultItem> pluginConflictItemsFromArray(
+    const QJsonArray &candidates, const QString &reasonLabel, const QString &query, const QString &configField)
+{
+    QVector<KiteResultItem> out;
+    out.reserve(candidates.size());
+    for (const auto &v : candidates) {
+        const auto o = v.toObject();
+        const QString pid = o.value(QStringLiteral("plugin_id")).toString();
+        const QString name = o.value(QStringLiteral("plugin_name")).toString(pid);
+        const QString icon = o.value(QStringLiteral("icon")).toString();
+        const QString glyph = o.value(QStringLiteral("glyph")).toString();
+        if (pid.isEmpty()) continue;
+        KiteResultItem it;
+        it.id = QStringLiteral("conflict:") + pid;
+        it.title = name;
+        it.subtitle = reasonLabel + QStringLiteral(" conflict · Enter to open (pin via plugins.") + pid + QLatin1Char('.') + configField + QLatin1Char(')');
+        it.icon = icon;
+        it.glyph = glyph.isEmpty() ? QStringLiteral("\uf1b3") : glyph;
+        it.expression = query;
+        it.typeLabel = QStringLiteral("Plugin");
+        it.actionType = QStringLiteral("plugin_prefix_choose");
+        it.actionValue = pid;
+        out.append(std::move(it));
+    }
+    return out;
+}
+
 static QWidget *wrapViewWithEmptyLabel(QListView *view, QLabel *emptyLbl, QWidget *parent)
 {
     auto *wrap = new QWidget(parent);
@@ -124,7 +151,7 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
     m_debounceTimer->setInterval(90);
     connect(m_debounceTimer, &QTimer::timeout, this, [this]() {
         if (m_stages.isEmpty()) {
-            if (kite_is_backend_query(m_pendingQuery.toUtf8().constData())) {
+            if (kite_core_is_backend_query(m_core, m_pendingQuery.toUtf8().constData())) {
                 runQueryForStage(QString(), m_pendingQuery, QString());
             }
         } else {
@@ -146,7 +173,7 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
             const KiteTheme next = KiteTheme::fromJson(QByteArray(cfgRaw));
             kite_string_free(cfgRaw);
             applyThemeToAll(next);
-            if (m_stages.isEmpty()) {
+            if (m_stages.isEmpty() && !m_exOverlayActive) {
                 refreshRootList(m_rootQuery);
             }
             syncInputStageState();
@@ -168,16 +195,15 @@ LauncherWindow::LauncherWindow(KiteCore *core, const KiteTheme &theme, QWidget *
         }
 
         const QByteArray warmCfg = takeConfigJson().toUtf8();
+        Q_UNUSED(warmCfg);
         QPointer<LauncherWindow> self(this);
-        QThreadPool::globalInstance()->start([self, warmCfg]() {
+        QThreadPool::globalInstance()->start([self]() {
             char *appsJson = kite_scan_apps_json();
             const QByteArray data(appsJson);
             kite_string_free(appsJson);
-            char *warmMath = kite_query_backend_json(warmCfg.constData(), "plugin:calculator ", "");
-            kite_string_free(warmMath);
             QMetaObject::invokeMethod(self, [self, data]() {
                 if (!self) return;
-                if (kite_core_apply_apps_json(self->m_core, data.constData()) && self->m_stages.isEmpty()) {
+                if (kite_core_apply_apps_json(self->m_core, data.constData()) && self->m_stages.isEmpty() && !self->m_exOverlayActive) {
                     self->refreshRootList(self->m_rootQuery);
                 }
                 KiteUiUtil::saveIconCacheIfDirty();
@@ -307,26 +333,14 @@ void LauncherWindow::ensureMarketplacePanel()
     });
     connect(m_marketplacePanel, &MarketplacePanel::saveConfigRequested, this,
             [this](const QString &pid, const QJsonObject &values, const QJsonObject &defaults) {
-                char *res = kite_marketplace_save_overrides(
-                    pid.toUtf8().constData(),
-                    QJsonDocument(values).toJson(QJsonDocument::Compact).constData(),
-                    QJsonDocument(defaults).toJson(QJsonDocument::Compact).constData());
-                const auto obj = QJsonDocument::fromJson(QByteArray(res)).object();
-                kite_string_free(res);
-                if (!obj.value(QStringLiteral("ok")).toBool(false)) {
-                    showToast(QStringLiteral("Save Failed"), obj.value(QStringLiteral("error")).toString(), true);
-                    return;
-                }
-                kite_core_reload_all(m_core);
-                reloadMarketplace(pid);
-                showToast(QStringLiteral("Saved"), pid);
+                saveMarketplaceConfig(pid, values, defaults);
             });
     connect(m_marketplacePanel, &MarketplacePanel::resetConfigRequested, this, [this](const QString &pid) {
         char *res = kite_marketplace_reset_overrides(pid.toUtf8().constData());
         kite_string_free(res);
         kite_core_reload_all(m_core);
         reloadMarketplace(pid);
-        showToast(QStringLiteral("Reset Defaults"), pid);
+        showToast(QStringLiteral("Defaults Restored"), pid + QStringLiteral(" · reset to bundled defaults"));
     });
     connect(m_marketplacePanel, &MarketplacePanel::openConfigFileRequested, this, []() {
         kite_open_config_in_editor();
@@ -464,6 +478,9 @@ void LauncherWindow::dispatchPluginNodeEvent(
                         self->m_searchBar->setBackMode(true, false);
                         self->m_searchBar->setEditable(true);
                         self->m_searchBar->setFilterVisible(!filters.isEmpty(), cur.pluginFilterIdx);
+                        if (!filters.isEmpty()) {
+                            self->m_searchBar->setFilterLabel(filters.at(std::clamp(cur.pluginFilterIdx, 0, int(filters.size()) - 1)));
+                        }
                         self->m_stack->setCurrentWidget(self->m_stagePage);
                         self->presentResults(items, surf, KiteUiUtil::emptyHintForPlugin(pluginId));
                         if (showDetail) self->m_previewTimer->start();
@@ -569,17 +586,17 @@ void LauncherWindow::toggleFilterMenu(bool forceOpen)
     m_filterMenu->openMenu(options, activeIdx, anchor);
 }
 
-void LauncherWindow::ensureToastLabel()
+void LauncherWindow::ensureToastPopup()
 {
-    if (m_toastLbl) return;
-    m_toastLbl = new QLabel(this);
-    m_toastLbl->setVisible(false);
-    m_toastLbl->setAlignment(Qt::AlignCenter);
-    m_toastLbl->setFont(KiteTheme::pixelFont(m_theme.resFontFamily, 13, QFont::DemiBold));
-    m_toastTimer = new QTimer(this);
-    m_toastTimer->setSingleShot(true);
-    m_toastTimer->setInterval(2600);
-    connect(m_toastTimer, &QTimer::timeout, m_toastLbl, &QWidget::hide);
+    if (m_toastPopup) return;
+    m_toastPopup = new ToastPopup(m_theme, this);
+}
+
+void LauncherWindow::ensureConfirmPopup()
+{
+    if (m_confirmPopup) return;
+    m_confirmPopup = new ConfirmPopup(m_theme, this);
+    connect(m_confirmPopup, &ConfirmPopup::closed, this, [this]() { focusActiveWidget(); });
 }
 
 QString LauncherWindow::takeConfigJson() const
@@ -615,8 +632,11 @@ void LauncherWindow::applyThemeToAll(const KiteTheme &next)
         m_stageEmptyLbl->setFont(KiteTheme::pixelFont(next.resFontFamily, 14, QFont::Medium));
         m_stageEmptyLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(next.muted.name()));
     }
-    if (m_toastLbl) {
-        m_toastLbl->setFont(KiteTheme::pixelFont(next.resFontFamily, 13, QFont::DemiBold));
+    if (m_toastPopup) {
+        m_toastPopup->applyTheme(next);
+    }
+    if (m_confirmPopup) {
+        m_confirmPopup->applyTheme(next);
     }
 
     KiteSurfaceConfig rootSurf;
@@ -863,18 +883,43 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
             if (idx < text.size()) {
                 const QChar firstCh = text.at(idx);
                 QString targetMode;
+                QString rest;
                 if (firstCh == QLatin1Char(';')) targetMode = QStringLiteral("clipboard");
                 else if (firstCh == QLatin1Char('"')) targetMode = QStringLiteral("emoji");
                 else if (firstCh == QLatin1Char('?')) targetMode = QStringLiteral("web");
-                else if (firstCh == QLatin1Char('=')) targetMode = QStringLiteral("calculator");
+
                 if (!targetMode.isEmpty()) {
-                    const bool keepInsert = (m_inputMode == QLatin1String("insert"));
-                    QString rest = text.mid(idx + 1);
+                    rest = text.mid(idx + 1);
                     int rIdx = 0;
                     while (rIdx < rest.size() && rest.at(rIdx).isSpace()) {
                         ++rIdx;
                     }
                     rest = rest.mid(rIdx);
+                } else if (m_core) {
+                    if (char *matchRaw = kite_core_match_plugin_prefix_json(m_core, text.toUtf8().constData())) {
+                        const auto matchObj = QJsonDocument::fromJson(QByteArray(matchRaw)).object();
+                        kite_string_free(matchRaw);
+                        if (matchObj.value(QStringLiteral("ambiguous")).toBool(false)) {
+                            const QString pfx = matchObj.value(QStringLiteral("prefix")).toString();
+                            const QString pQuery = matchObj.value(QStringLiteral("query")).toString();
+                            const auto items = pluginConflictItemsFromArray(
+                                matchObj.value(QStringLiteral("candidates")).toArray(),
+                                QStringLiteral("Prefix '") + pfx + QLatin1Char('\''),
+                                pQuery,
+                                QStringLiteral("prefix"));
+                            m_debounceTimer->stop();
+                            ++m_queryGen;
+                            m_searchBar->setLoading(false);
+                            m_rootQuery = text;
+                            presentResults(items, ViewMode::List, QStringLiteral("Multiple plugins match prefix"));
+                            return;
+                        }
+                        targetMode = matchObj.value(QStringLiteral("plugin_id")).toString();
+                        rest = matchObj.value(QStringLiteral("query")).toString();
+                    }
+                }
+                if (!targetMode.isEmpty()) {
+                    const bool keepInsert = (m_inputMode == QLatin1String("insert"));
                     m_rootQuery.clear();
                     refreshRootList(QString());
                     pushStage(targetMode, rest, QString());
@@ -887,14 +932,26 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
             }
         }
         refreshRootList(text);
-        if (!m_dmenuMode && kite_is_backend_query(text.toUtf8().constData())) {
+        const QByteArray qUtf8 = text.toUtf8();
+        if (!m_dmenuMode && kite_core_is_backend_query(m_core, qUtf8.constData())) {
             m_rootEmptyLbl->setVisible(false);
             m_pendingQuery = text;
-            if (text.trimmed().startsWith(QLatin1Char('?'))) {
+            const QString trimmed = text.trimmed();
+            if (trimmed.startsWith(QLatin1Char('?'))) {
+                m_debounceTimer->setInterval(90);
                 m_debounceTimer->start();
-            } else {
+            } else if (trimmed.startsWith(QLatin1String("plugin:"))) {
                 m_debounceTimer->stop();
                 runQueryForStage(QString(), text, QString());
+            } else {
+                const int dbMs = kite_core_inline_debounce_ms(m_core, qUtf8.constData());
+                if (dbMs <= 0) {
+                    m_debounceTimer->stop();
+                    runQueryForStage(QString(), text, QString());
+                } else {
+                    m_debounceTimer->setInterval(dbMs);
+                    m_debounceTimer->start();
+                }
             }
         } else {
             m_debounceTimer->stop();
@@ -916,16 +973,20 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
             const QString name = o.value(QStringLiteral("name")).toString(id);
             const QString desc = o.value(QStringLiteral("description")).toString();
             const QString source = o.value(QStringLiteral("source_name")).toString();
+            const QString ptype = o.value(QStringLiteral("plugin_type")).toString(QStringLiteral("command"));
+            const QString ptypeLabel = o.value(QStringLiteral("plugin_type_label")).toString(QStringLiteral("Command"));
             if (!q.isEmpty()
                 && !name.toLower().contains(q)
                 && !desc.toLower().contains(q)
                 && !id.toLower().contains(q)
-                && !source.toLower().contains(q)) {
+                && !source.toLower().contains(q)
+                && !ptypeLabel.toLower().contains(q)) {
                 continue;
             }
             const bool installed = o.value(QStringLiteral("installed")).toBool(false);
             const bool enabled = o.value(QStringLiteral("enabled")).toBool(true);
             const QString upd = o.value(QStringLiteral("update_available")).toString();
+            const bool isInlineCap = (ptype == QLatin1String("command+inline"));
 
             KiteResultItem it;
             it.id = QStringLiteral("mp:") + id;
@@ -934,9 +995,10 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
             it.glyph = o.value(QStringLiteral("glyph")).toString(QStringLiteral("\uf1e6"));
             it.actionType = QStringLiteral("mp_plugin");
             it.actionValue = id;
-            it.typeLabel = installed
+            QString baseStatus = installed
                 ? (!enabled ? QStringLiteral("Disabled") : (!upd.isEmpty() ? QStringLiteral("Update") : QStringLiteral("Installed")))
                 : QStringLiteral("Available");
+            it.typeLabel = isInlineCap ? (baseStatus + QStringLiteral(" · Inline")) : baseStatus;
             if (installed) {
                 installedItems.append(std::move(it));
             } else {
@@ -986,12 +1048,8 @@ void LauncherWindow::handleSearchTextEdited(const QString &text)
     }
 
     m_pendingQuery = text;
-    if (top.pluginId == QLatin1String("calculator") || top.pluginId == QLatin1String("math")) {
-        m_debounceTimer->stop();
-        runQueryForStage(top.pluginId, text, top.filesDir);
-    } else {
-        m_debounceTimer->start();
-    }
+    m_debounceTimer->setInterval(90);
+    m_debounceTimer->start();
 }
 
 void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &query, const QString &filesDir)
@@ -1017,6 +1075,7 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
             const auto obj = QJsonDocument::fromJson(respBytes).object();
             const bool ok = obj.value(QStringLiteral("ok")).toBool(false);
             if (!ok) {
+                if (self->m_exOverlayActive) return;
                 const QString err = obj.value(QStringLiteral("error")).toString();
                 if (expectedPid.isEmpty()) return;
                 KiteSurfaceConfig errSurf;
@@ -1035,11 +1094,15 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
                 auto merged = backendItems;
                 merged.append(KiteResultItem::listFromJson(QByteArray(rootRaw)));
                 kite_string_free(rootRaw);
+                if (self->m_exOverlayActive) {
+                    self->m_preExItems = merged;
+                    return;
+                }
                 self->presentResults(merged, ViewMode::List, QStringLiteral("No matching results"));
                 return;
             }
 
-            if (self->m_stages.isEmpty() || self->m_stages.last().pluginId != expectedPid || self->m_stages.last().staticSubStage) return;
+            if (self->m_exOverlayActive || self->m_stages.isEmpty() || self->m_stages.last().pluginId != expectedPid || self->m_stages.last().staticSubStage) return;
             auto &top = self->m_stages.last();
             top.pluginActions = KitePluginMenuAction::listFromJsonArray(obj.value(QStringLiteral("actions")).toArray());
             QStringList filters;
@@ -1067,6 +1130,9 @@ void LauncherWindow::runQueryForStage(const QString &pluginId, const QString &qu
                 self->m_detailPanel->setVisible(showDetail);
                 self->applyStageSurface(top.surface);
                 self->m_searchBar->setFilterVisible(!top.pluginFilters.isEmpty(), top.pluginFilterIdx);
+                if (!top.pluginFilters.isEmpty()) {
+                    self->m_searchBar->setFilterLabel(top.pluginFilters.at(std::clamp(top.pluginFilterIdx, 0, int(top.pluginFilters.size()) - 1)));
+                }
                 top.items = backendItems;
                 self->presentResults(backendItems, top.surface, KiteUiUtil::emptyHintForPlugin(expectedPid));
                 if (showDetail) {
@@ -1413,6 +1479,9 @@ void LauncherWindow::popStage()
         m_searchBar->setFilterVisible(true, top.clipFilterIdx);
     } else {
         m_searchBar->setFilterVisible(!top.pluginFilters.isEmpty(), top.pluginFilterIdx);
+        if (!top.pluginFilters.isEmpty()) {
+            m_searchBar->setFilterLabel(top.pluginFilters.at(std::clamp(top.pluginFilterIdx, 0, int(top.pluginFilters.size()) - 1)));
+        }
     }
     m_suppressTextChange = true;
     m_searchBar->setText(isDetail ? QString() : top.query);
@@ -1496,7 +1565,15 @@ void LauncherWindow::refreshMarketplaceRefresh()
 void LauncherWindow::activateItem(const KiteResultItem &item)
 {
     const QString &at = item.actionType;
-    if (at == QLatin1String("header") || at == QLatin1String("ex_noop") || at == QLatin1String("noop")) return;
+    if (at == QLatin1String("header") || at == QLatin1String("noop")) return;
+    if (at == QLatin1String("ex_noop")) {
+        if (item.actionValue == QLatin1String("reg")) {
+            m_searchBar->setText(QStringLiteral(":reg"));
+            QKeyEvent retEv(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            handleSearchKey(&retEv);
+        }
+        return;
+    }
 
     if (at == QLatin1String("dmenu") || m_dmenuMode) {
         const QString out = m_dmenuIndexMode ? item.actionValue : item.title;
@@ -1540,6 +1617,22 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
         return;
     }
 
+    if (at == QLatin1String("plugin_prefix_choose")) {
+        const bool keepInsert = (m_inputMode == QLatin1String("insert"));
+        if (m_exOverlayActive) {
+            m_exOverlayActive = false;
+            m_preExItems.clear();
+        }
+        m_rootQuery.clear();
+        refreshRootList(QString());
+        pushStage(item.actionValue, item.expression, QString());
+        if (keepInsert && m_core && kite_core_is_vim_enabled(m_core)
+            && m_inputMode != QLatin1String("insert")) {
+            handleToggleModeClicked();
+        }
+        return;
+    }
+
     if (at == QLatin1String("settings")) {
         kite_open_config_in_editor();
         close();
@@ -1564,6 +1657,24 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
     if (at == QLatin1String("insert")) {
         m_searchBar->setEditable(true);
         m_searchBar->setText(item.actionValue);
+        m_searchBar->grabEntryFocus();
+        return;
+    }
+
+    if (at == QLatin1String("ex_insert_register")) {
+        if (m_exOverlayActive) {
+            m_exOverlayActive = false;
+            m_preExItems.clear();
+        }
+        const QString cur = m_searchBar->text();
+        const int utf16Pos = std::clamp(m_searchBar->entry()->cursorPosition(), 0, int(cur.size()));
+        const QString next = cur.left(utf16Pos) + item.actionValue + cur.mid(utf16Pos);
+        const bool prevSuppress = m_suppressTextChange;
+        m_suppressTextChange = true;
+        m_searchBar->setText(next);
+        m_searchBar->entry()->setCursorPosition(utf16Pos + item.actionValue.size());
+        m_suppressTextChange = prevSuppress;
+        handleSearchTextEdited(next);
         m_searchBar->grabEntryFocus();
         return;
     }
@@ -1685,7 +1796,7 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
 
         const QString subq = m_searchBar->text();
         const QByteArray cfgBytes = takeConfigJson().toUtf8();
-        const bool closeOnApply = (pid == QLatin1String("hyprland-wallpapers")
+        const bool closeOnApply = ((pid == QLatin1String("wallpapers") || pid == QLatin1String("hyprland-wallpapers"))
                                    && resId != QLatin1String("refresh")
                                    && resId != QLatin1String("toggle_layout")
                                    && resId != QLatin1String("catalog"));
@@ -1799,6 +1910,9 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
                             self->m_searchBar->setBackMode(true, false);
                             self->m_searchBar->setEditable(true);
                             self->m_searchBar->setFilterVisible(!filters.isEmpty(), cur.pluginFilterIdx);
+                            if (!filters.isEmpty()) {
+                                self->m_searchBar->setFilterLabel(filters.at(std::clamp(cur.pluginFilterIdx, 0, int(filters.size()) - 1)));
+                            }
                             self->m_stack->setCurrentWidget(self->m_stagePage);
                             self->presentResults(items, surf, out.value(QStringLiteral("error")).toString());
                             if (showDetail) self->m_previewTimer->start();
@@ -1815,7 +1929,7 @@ void LauncherWindow::activateItem(const KiteResultItem &item)
                 } else {
                     if (closeOnApply) {
                         self->close();
-                    } else if (pid == QLatin1String("hyprland-wallpapers") && resId == QLatin1String("refresh")) {
+                    } else if ((pid == QLatin1String("wallpapers") || pid == QLatin1String("hyprland-wallpapers")) && resId == QLatin1String("refresh")) {
                         self->runQueryForStage(pid, self->m_searchBar->text(), QString());
                     } else {
                         self->showToast(QStringLiteral("Done"), QString());
@@ -1869,8 +1983,83 @@ void LauncherWindow::handlePrimaryActivate()
     }
 }
 
+bool LauncherWindow::saveMarketplaceConfig(const QString &pid, const QJsonObject &values, const QJsonObject &defaults)
+{
+    char *res = kite_marketplace_save_overrides(
+        pid.toUtf8().constData(),
+        QJsonDocument(values).toJson(QJsonDocument::Compact).constData(),
+        QJsonDocument(defaults).toJson(QJsonDocument::Compact).constData());
+    const auto obj = QJsonDocument::fromJson(QByteArray(res)).object();
+    kite_string_free(res);
+    if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+        showToast(QStringLiteral("Save Failed"), obj.value(QStringLiteral("error")).toString(), true);
+        return false;
+    }
+    kite_core_reload_all(m_core);
+    reloadMarketplace(pid);
+    showToast(QStringLiteral("Settings Saved"), pid + QStringLiteral(" · config.yaml updated"));
+    return true;
+}
+
+void LauncherWindow::requestMarketplaceUninstall(const QString &pid, const QString &displayName)
+{
+    if (pid.isEmpty()) return;
+    ensureConfirmPopup();
+    const QString titleName = displayName.isEmpty() ? pid : displayName;
+    m_confirmPopup->openConfirm(
+        QStringLiteral("Uninstall %1?").arg(titleName),
+        QStringLiteral("Removes the installed plugin directory and compiled binary. Your config.yaml settings remain intact."),
+        {
+            {QStringLiteral("cancel"), QStringLiteral("Cancel"), ConfirmAction::Subtle},
+            {QStringLiteral("uninstall"), QStringLiteral("Uninstall"), ConfirmAction::Danger},
+        },
+        [this, pid](const QString &decision) {
+            if (decision == QLatin1String("uninstall") && m_marketplacePanel) {
+                emit m_marketplacePanel->uninstallRequested(pid);
+            }
+        },
+        QStringLiteral("\uf1f8"),
+        true);
+}
+
+void LauncherWindow::requestPopStage()
+{
+    if (!m_stages.isEmpty() && m_stages.last().pluginId.startsWith(QLatin1String("mp_detail:"))
+        && m_marketplacePanel && m_marketplacePanel->hasUnsavedChanges()) {
+        const auto &info = m_marketplacePanel->currentInfo();
+        const QString pid = info.value(QStringLiteral("id")).toString();
+        const QString titleName = info.value(QStringLiteral("name")).toString(pid);
+        ensureConfirmPopup();
+        m_confirmPopup->openConfirm(
+            QStringLiteral("Unsaved Changes"),
+            QStringLiteral("Save preference changes for %1 before leaving?").arg(titleName),
+            {
+                {QStringLiteral("discard"), QStringLiteral("Discard"), ConfirmAction::Danger},
+                {QStringLiteral("cancel"), QStringLiteral("Cancel"), ConfirmAction::Subtle},
+                {QStringLiteral("save"), QStringLiteral("Save"), ConfirmAction::Primary},
+            },
+            [this, pid](const QString &decision) {
+                if (decision == QLatin1String("discard")) {
+                    popStage();
+                } else if (decision == QLatin1String("save") && m_marketplacePanel) {
+                    if (saveMarketplaceConfig(pid, m_marketplacePanel->currentConfigValues(), m_marketplacePanel->defaultConfigValues())) {
+                        popStage();
+                    }
+                }
+            },
+            QStringLiteral("\uf071"),
+            false);
+        return;
+    }
+    popStage();
+}
+
 void LauncherWindow::handleBackAction()
 {
+    if (m_confirmPopup && m_confirmPopup->isOpen()) {
+        m_confirmPopup->closePopup();
+        return;
+    }
     if (m_actionPalette && m_actionPalette->isOpen()) {
         m_actionPalette->closeMenu();
         return;
@@ -1879,7 +2068,7 @@ void LauncherWindow::handleBackAction()
         toggleHowto();
         return;
     }
-    popStage();
+    requestPopStage();
 }
 
 void LauncherWindow::moveSelection(int delta)
@@ -2044,6 +2233,30 @@ static QVector<KiteResultItem> exItemsFromArray(const QJsonArray &arr)
     return out;
 }
 
+static QVector<KiteResultItem> exRegisterItemsFromArray(const QJsonArray &arr)
+{
+    QVector<KiteResultItem> out;
+    out.reserve(arr.size());
+    for (const auto &v : arr) {
+        const auto o = v.toObject();
+        const QString reg = o.value(QStringLiteral("register")).toString();
+        const QString kind = o.value(QStringLiteral("kind")).toString();
+        const QString preview = o.value(QStringLiteral("preview")).toString();
+        const QString val = o.value(QStringLiteral("value")).toString();
+        if (reg.isEmpty() || val.isEmpty()) continue;
+        KiteResultItem it;
+        it.id = QStringLiteral("reg:") + reg;
+        it.title = QStringLiteral("\"") + reg + QStringLiteral("  ") + preview;
+        it.subtitle = kind + QStringLiteral(" · Enter to insert");
+        it.glyph = QStringLiteral("\uf0ea");
+        it.typeLabel = QStringLiteral("Register");
+        it.actionType = QStringLiteral("ex_insert_register");
+        it.actionValue = val;
+        out.append(std::move(it));
+    }
+    return out;
+}
+
 void LauncherWindow::executeInputActions(const QJsonArray &actions)
 {
     for (const auto &av : actions) {
@@ -2054,6 +2267,12 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
                 m_actionPalette->closeMenu();
             } else if (m_filterMenu && m_filterMenu->isOpen()) {
                 m_filterMenu->closeMenu();
+            } else if (m_exOverlayActive) {
+                m_exOverlayActive = false;
+                const auto restored = m_preExItems;
+                const auto restoredMode = m_preExMode;
+                m_preExItems.clear();
+                presentResults(restored, restoredMode, QString());
             } else if (!m_howtoOpenPid.isEmpty()) {
                 toggleHowto();
             } else if (!m_stages.isEmpty()) {
@@ -2146,6 +2365,7 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
                 showToast(QStringLiteral("Copied"), sel->title);
             }
         } else if (type == QLatin1String("ex_start") || type == QLatin1String("ex_list")) {
+            m_debounceTimer->stop();
             if (!m_exOverlayActive) {
                 m_preExItems = currentModel()->items();
                 m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
@@ -2157,6 +2377,7 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
             kite_string_free(raw);
             presentResults(exItems, ViewMode::List, QStringLiteral("No matching Ex commands"));
         } else if (type == QLatin1String("ex_completions")) {
+            m_debounceTimer->stop();
             if (!m_exOverlayActive) {
                 m_preExItems = currentModel()->items();
                 m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
@@ -2164,6 +2385,29 @@ void LauncherWindow::executeInputActions(const QJsonArray &actions)
             }
             const auto items = exItemsFromArray(act.value(QStringLiteral("items")).toArray());
             presentResults(items, ViewMode::List, QStringLiteral("No matching Ex commands"));
+        } else if (type == QLatin1String("ex_registers")) {
+            m_debounceTimer->stop();
+            if (!m_exOverlayActive) {
+                m_preExItems = currentModel()->items();
+                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
+                m_exOverlayActive = true;
+            }
+            const auto items = exRegisterItemsFromArray(act.value(QStringLiteral("items")).toArray());
+            presentResults(items, ViewMode::List, QStringLiteral("No active Vim registers"));
+        } else if (type == QLatin1String("choose_plugin_shortcut")) {
+            m_debounceTimer->stop();
+            if (!m_exOverlayActive) {
+                m_preExItems = currentModel()->items();
+                m_preExMode = m_stages.isEmpty() ? ViewMode::List : m_stages.last().surface.viewMode;
+                m_exOverlayActive = true;
+            }
+            const QString sc = act.value(QStringLiteral("shortcut")).toString();
+            const auto items = pluginConflictItemsFromArray(
+                act.value(QStringLiteral("candidates")).toArray(),
+                QStringLiteral("Shortcut '") + sc + QLatin1Char('\''),
+                QString(),
+                QStringLiteral("shortcut"));
+            presentResults(items, ViewMode::List, QStringLiteral("No matching plugins"));
         } else if (type == QLatin1String("ex_cancel")) {
             if (m_exOverlayActive) {
                 m_exOverlayActive = false;
@@ -2214,7 +2458,9 @@ void LauncherWindow::applyInputKeyResponse(const QJsonObject &resp, bool updateT
     bool hasExCancelOrPush = false;
     for (const auto &av : actions) {
         const QString t = av.toObject().value(QStringLiteral("type")).toString();
-        if (t == QLatin1String("ex_cancel") || t == QLatin1String("push_stage")) {
+        if (t == QLatin1String("ex_cancel")
+            || t == QLatin1String("ex_registers")
+            || t == QLatin1String("push_stage")) {
             hasExCancelOrPush = true;
             break;
         }
@@ -2315,7 +2561,9 @@ bool LauncherWindow::handleSearchKey(QKeyEvent *ev)
         };
         if (kite_core_is_vim_enabled(m_core)
             && !m_dmenuPassword
-            && (keyName == QLatin1String("p") || keyName == QLatin1String("P"))) {
+            && (keyName == QLatin1String("p") || keyName == QLatin1String("P")
+                || (m_inputMode == QLatin1String("insert")
+                    && (keyName == QLatin1String("+") || keyName == QLatin1String("*") || keyName == QLatin1String("\""))))) {
             if (char *cbRaw = kite_clipboard_read_text()) {
                 params.insert(QStringLiteral("clipboard_text"), QString::fromUtf8(cbRaw));
                 kite_string_free(cbRaw);
@@ -2399,6 +2647,7 @@ void LauncherWindow::toggleHowto()
 void LauncherWindow::toggleActionMenu()
 {
     if (m_dmenuPassword) return;
+    if (m_confirmPopup && m_confirmPopup->isOpen()) return;
     if (m_filterMenu && m_filterMenu->isOpen()) {
         m_filterMenu->closeMenu();
     }
@@ -2463,6 +2712,9 @@ void LauncherWindow::toggleActionMenu()
             entries.append({QStringLiteral("mp_toggle_enable"),
                             enabled ? QStringLiteral("Disable Plugin") : QStringLiteral("Enable Plugin"),
                             QStringLiteral("\uf011"), {}, false});
+            if (!info.value(QStringLiteral("is_symlink")).toBool(false)) {
+                entries.append({QStringLiteral("mp_uninstall"), QStringLiteral("Uninstall Plugin"), QStringLiteral("\uf1f8"), {}, false});
+            }
         }
         entries.append({QStringLiteral("mp_refresh"), QStringLiteral("Refresh Catalogs"), QStringLiteral("\uf021"), {}, false});
         entries.append(KiteActionEntry::separator());
@@ -2576,6 +2828,11 @@ void LauncherWindow::handleActionPaletteTriggered(const QString &actionId)
         const QString pid = info.value(QStringLiteral("id")).toString();
         const bool enabled = info.value(QStringLiteral("enabled")).toBool(true);
         if (!pid.isEmpty()) emit m_marketplacePanel->toggleEnabledRequested(pid, !enabled);
+    } else if (actionId == QLatin1String("mp_uninstall") && m_marketplacePanel) {
+        const auto &info = m_marketplacePanel->currentInfo();
+        const QString pid = info.value(QStringLiteral("id")).toString();
+        const QString name = info.value(QStringLiteral("name")).toString(pid);
+        requestMarketplaceUninstall(pid, name);
     } else if (actionId == QLatin1String("settings")) {
         kite_open_config_in_editor();
     } else if (actionId == QLatin1String("copy_name")) {
@@ -2609,23 +2866,9 @@ void LauncherWindow::handleActionPaletteTriggered(const QString &actionId)
 
 void LauncherWindow::showToast(const QString &title, const QString &body, bool isError)
 {
-    ensureToastLabel();
-    const QString msg = body.isEmpty() ? title : (title + QStringLiteral(" · ") + body);
-    m_toastLbl->setText(msg);
-    m_toastLbl->setStyleSheet(
-        QStringLiteral("background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 6px 14px;")
-            .arg(m_theme.popupBackground().name(QColor::HexArgb),
-                 isError ? QStringLiteral("#ff8a8a") : m_theme.text.name(),
-                 (isError ? QColor(220, 76, 76, 150) : KiteTheme::withAlpha(m_theme.text, 0.22)).name(QColor::HexArgb)));
-    m_toastLbl->adjustSize();
-    const int w = std::min(width() - 40, m_toastLbl->width() + 8);
-    const int h = std::max(32, m_toastLbl->height());
-    m_toastLbl->setGeometry((width() - w) / 2,
-                            std::max(12, height() - (m_theme.footerVisible ? m_theme.footerHeight : 0) - h - 10),
-                            w, h);
-    m_toastLbl->setVisible(true);
-    m_toastLbl->raise();
-    m_toastTimer->start();
+    ensureToastPopup();
+    const int reserve = m_theme.footerVisible ? m_theme.footerHeight : 0;
+    m_toastPopup->showMessage(title, body, isError, reserve);
 }
 
 void LauncherWindow::openTestPlugin(const QString &pluginId)
@@ -2754,6 +2997,55 @@ int LauncherWindow::runSelfTest()
             return 10;
         }
 
+        // Test saved & numbered Vim registers ("ayy, dd, "1p, "ap, :reg, and Esc)
+        sendKey(Qt::Key_QuoteDbl, Qt::ShiftModifier, QStringLiteral("\""));
+        sendKey(Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        sendKey(Qt::Key_Y, Qt::NoModifier, QStringLiteral("y"));
+        sendKey(Qt::Key_Y, Qt::NoModifier, QStringLiteral("y"));
+        sendKey(Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+        sendKey(Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+        if (!m_searchBar->text().isEmpty()) {
+            qWarning("SELF_TEST_FAIL: 'dd' expected empty search bar, got '%s'", qPrintable(m_searchBar->text()));
+            return 39;
+        }
+        sendKey(Qt::Key_QuoteDbl, Qt::ShiftModifier, QStringLiteral("\""));
+        sendKey(Qt::Key_1, Qt::NoModifier, QStringLiteral("1"));
+        sendKey(Qt::Key_P, Qt::NoModifier, QStringLiteral("p"));
+        if (m_searchBar->text() != QLatin1String("hello")) {
+            qWarning("SELF_TEST_FAIL: '\"1p' expected 'hello', got '%s'", qPrintable(m_searchBar->text()));
+            return 40;
+        }
+        sendKey(Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+        sendKey(Qt::Key_D, Qt::NoModifier, QStringLiteral("d"));
+        sendKey(Qt::Key_QuoteDbl, Qt::ShiftModifier, QStringLiteral("\""));
+        sendKey(Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        sendKey(Qt::Key_P, Qt::NoModifier, QStringLiteral("p"));
+        if (m_searchBar->text() != QLatin1String("hello")) {
+            qWarning("SELF_TEST_FAIL: '\"ap' expected 'hello', got '%s'", qPrintable(m_searchBar->text()));
+            return 41;
+        }
+        sendKey(Qt::Key_Colon, Qt::ShiftModifier, QStringLiteral(":"));
+        sendKey(Qt::Key_R, Qt::NoModifier, QStringLiteral("r"));
+        sendKey(Qt::Key_E, Qt::NoModifier, QStringLiteral("e"));
+        sendKey(Qt::Key_G, Qt::NoModifier, QStringLiteral("g"));
+        sendKey(Qt::Key_Return);
+        QCoreApplication::processEvents();
+        const KiteResultItem *reg0 = m_rootModel->itemAt(0);
+        if (!m_exOverlayActive || m_rootModel->rowCount() == 0
+            || !reg0 || !reg0->id.startsWith(QLatin1String("reg:"))) {
+            qWarning("SELF_TEST_FAIL: ':reg' did not keep ex_registers visible (active=%d rows=%d mode=%s text='%s' id0='%s' title0='%s')",
+                     int(m_exOverlayActive), m_rootModel->rowCount(), qPrintable(m_inputMode),
+                     qPrintable(m_searchBar->text()),
+                     reg0 ? qPrintable(reg0->id) : "", reg0 ? qPrintable(reg0->title) : "");
+            return 42;
+        }
+        sendKey(Qt::Key_Escape);
+        if (m_exOverlayActive || m_searchBar->text() != QLatin1String("hello")) {
+            qWarning("SELF_TEST_FAIL: Esc from ':reg' did not restore state (active=%d text='%s')",
+                     int(m_exOverlayActive), qPrintable(m_searchBar->text()));
+            return 43;
+        }
+
         // Test Clipboard '/' -> FilterMenu Vim navigation (j/k/G/gg/Return & Esc)
         pushStage(QStringLiteral("clipboard"), QString(), QString());
         if (m_stages.isEmpty() || m_stages.last().pluginId != QLatin1String("clipboard")) {
@@ -2808,13 +3100,12 @@ int LauncherWindow::runSelfTest()
         }
         popStage();
 
-        // Test root prefix shortcuts (;, =, ?, ") from Vim Insert mode
+        // Test built-in root prefix shortcuts (;, ?, ") from Vim Insert mode
         if (m_inputMode != QLatin1String("insert")) {
             sendKey(Qt::Key_I, Qt::NoModifier, QStringLiteral("i"));
         }
         for (const auto &pair : QVector<QPair<QString, QString>>{
                  {QStringLiteral(";"), QStringLiteral("clipboard")},
-                 {QStringLiteral("="), QStringLiteral("calculator")},
                  {QStringLiteral("?"), QStringLiteral("web")},
                  {QStringLiteral("\""), QStringLiteral("emoji")}}) {
             m_searchBar->setText(QString());
@@ -2842,6 +3133,33 @@ int LauncherWindow::runSelfTest()
     if (m_stages.size() != 2 || !m_stages.last().pluginId.startsWith(QLatin1String("mp_detail:"))) {
         qWarning("SELF_TEST_FAIL: mp_detail stage stack unexpected");
         return 11;
+    }
+    for (auto *btn : m_marketplacePanel->findChildren<QPushButton *>()) {
+        if (btn->text() == QLatin1String("Uninstall")) {
+            qWarning("SELF_TEST_FAIL: Marketplace detail still shows Uninstall button");
+            return 30;
+        }
+    }
+    if (auto *le = m_marketplacePanel->findChild<QLineEdit *>()) {
+        const QString orig = le->text();
+        le->setText(orig + QStringLiteral("x"));
+        if (!m_marketplacePanel->hasUnsavedChanges()) {
+            qWarning("SELF_TEST_FAIL: Marketplace dirty state not detected");
+            return 31;
+        }
+        QKeyEvent warnEsc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        keyPressEvent(&warnEsc);
+        if (!m_confirmPopup || !m_confirmPopup->isOpen() || m_stages.size() != 2) {
+            qWarning("SELF_TEST_FAIL: Leaving Marketplace with unsaved changes did not show ConfirmPopup");
+            return 32;
+        }
+        QKeyEvent closeWarnEsc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        keyPressEvent(&closeWarnEsc);
+        if (m_confirmPopup->isOpen() || m_stages.size() != 2) {
+            qWarning("SELF_TEST_FAIL: Esc did not dismiss ConfirmPopup cleanly");
+            return 33;
+        }
+        le->setText(orig);
     }
     // Simulate Esc directly from LauncherWindow::keyPressEvent when MarketplacePanel field has focus
     QKeyEvent escEv(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
@@ -2945,7 +3263,7 @@ int LauncherWindow::runSelfTest()
         m_stack->setVisible(true);
         setFixedSize(m_theme.winWidth, m_theme.winHeight);
         show();
-        pushStage(QStringLiteral("hyprland-wallpapers"), QString(), QString());
+        pushStage(QStringLiteral("wallpapers"), QString(), QString());
         const auto catObj = QJsonDocument::fromJson(
             R"({"layout":"strip","spacing":14,"show_search":false,"show_footer":false,"selection_style":"fill"})")
             .object();
@@ -2959,7 +3277,7 @@ int LauncherWindow::runSelfTest()
             return 35;
         }
         KiteResultItem singleCard;
-        singleCard.id = QStringLiteral("plugin:hyprland-wallpapers:only");
+        singleCard.id = QStringLiteral("plugin:wallpapers:only");
         singleCard.title = QStringLiteral("only.png");
         singleCard.actionType = QStringLiteral("plugin_action");
         presentResults({singleCard}, stripSurf, QString());
@@ -3042,6 +3360,12 @@ void LauncherWindow::resizeEvent(QResizeEvent *ev)
     if (m_filterMenu && m_filterMenu->isOpen()) {
         m_filterMenu->repositionInParent();
     }
+    if (m_toastPopup && m_toastPopup->isVisible()) {
+        m_toastPopup->repositionInParent();
+    }
+    if (m_confirmPopup && m_confirmPopup->isOpen()) {
+        m_confirmPopup->repositionInParent();
+    }
 }
 
 bool LauncherWindow::eventFilter(QObject *obj, QEvent *ev)
@@ -3094,14 +3418,22 @@ void LauncherWindow::keyPressEvent(QKeyEvent *ev)
         return;
     }
     if (ev->key() == Qt::Key_Escape) {
-        if (m_actionPalette && m_actionPalette->isOpen()) {
+        if (m_confirmPopup && m_confirmPopup->isOpen()) {
+            m_confirmPopup->closePopup();
+        } else if (m_actionPalette && m_actionPalette->isOpen()) {
             m_actionPalette->closeMenu();
         } else if (m_filterMenu && m_filterMenu->isOpen()) {
             m_filterMenu->closeMenu();
+        } else if (m_exOverlayActive) {
+            m_exOverlayActive = false;
+            const auto restored = m_preExItems;
+            const auto restoredMode = m_preExMode;
+            m_preExItems.clear();
+            presentResults(restored, restoredMode, QString());
         } else if (!m_howtoOpenPid.isEmpty()) {
             toggleHowto();
         } else if (!m_stages.isEmpty()) {
-            popStage();
+            requestPopStage();
         } else {
             close();
         }

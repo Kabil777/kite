@@ -35,10 +35,21 @@ for candidate in "${SCRIPT_DIR}/../kite_plugins/plugin_api.py" "${HOME}/Projects
 done
 if [[ -n "${PLUGIN_API_SRC}" ]]; then
     install -m 644 "${PLUGIN_API_SRC}" "${DATA_DIR}/plugin_api.py"
+elif [[ ! -f "${DATA_DIR}/plugin_api.py" ]] && command -v curl >/dev/null 2>&1; then
+    curl -fsSL "https://raw.githubusercontent.com/Kabil777/kite_plugins/main/plugin_api.py" \
+        -o "${DATA_DIR}/plugin_api.py" 2>/dev/null || true
 fi
 if [[ -f "${SCRIPT_DIR}/assets/icons/kite.png" ]]; then
     mkdir -p "${DATA_DIR}/assets/icons"
     install -m 644 "${SCRIPT_DIR}/assets/icons/kite.png" "${DATA_DIR}/assets/icons/kite.png"
+fi
+if [[ -f "${SCRIPT_DIR}/assets/emoji-test.txt" ]]; then
+    install -m 644 "${SCRIPT_DIR}/assets/emoji-test.txt" "${DATA_DIR}/emoji-test.txt"
+fi
+if [[ -d "${SCRIPT_DIR}/skills" ]]; then
+    rm -rf "${DATA_DIR}/skills"
+    cp -r "${SCRIPT_DIR}/skills" "${DATA_DIR}/skills"
+    find "${DATA_DIR}/skills" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
 fi
 
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"

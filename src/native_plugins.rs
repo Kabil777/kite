@@ -24,10 +24,20 @@ struct EmojiEntry {
 static EMOJI_CACHE: OnceLock<Vec<EmojiEntry>> = OnceLock::new();
 
 fn find_emoji_dataset() -> Option<PathBuf> {
-    let mut candidates = vec![PathBuf::from("/home/kabil/.local/share/kite/main/emoji-test.txt")];
+    let mut candidates = vec![];
     if let Some(data_dir) = dirs::data_dir() {
+        // Primary install location (kite-shell data dir)
+        candidates.push(data_dir.join("kite-shell/emoji-test.txt"));
+        // Legacy / alternate locations
         candidates.push(data_dir.join("kite/emoji-test.txt"));
         candidates.push(data_dir.join("kite/main/emoji-test.txt"));
+    }
+    // Fallback: assets bundled next to the binary
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("assets/emoji-test.txt"));
+            candidates.push(dir.join("../share/kite-shell/emoji-test.txt"));
+        }
     }
     candidates.into_iter().find(|p| p.is_file())
 }

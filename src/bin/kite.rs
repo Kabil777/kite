@@ -1,4 +1,4 @@
-use kite_shell::{catalog, clipboard, config, sdk};
+use kite_shell::{catalog, clipboard, commands, config, sdk, skill};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::{Command, Stdio};
@@ -24,11 +24,13 @@ USAGE:
   kite source remove <name>   Remove a catalog source
   kite source refresh [name]  Refresh cached catalog indexes
 
-  kite catalog list [--source <name>]
+  kite catalog list [--source <name>] [--type <command|inline>]
                               List available plugins from catalogs
-  kite catalog search <query> Search plugins across catalogs
+  kite catalog search <query> [--source <name>] [--type <command|inline>]
+                              Search plugins across catalogs
 
-  kite plugin list            List locally installed plugins
+  kite plugin list [--type <command|inline>] [--enabled | --disabled]
+                              List locally installed plugins
   kite plugin info <id>       Show plugin details and dependency status
   kite plugin config <id>     Print plugin's default config.yaml
   kite plugin install <id|git-url|gh:owner/repo|path> [--build] [--install-deps | --no-deps] [-y|--yes]
@@ -45,8 +47,17 @@ USAGE:
   kite sdk uninstall <lang|all>
                               Remove an installed plugin SDK
   kite sdk path <lang>        Print the installed path for an SDK
-  kite sdk new <id> --lang <lang> [--dir <path>] [--with-catalog] [--with-git]
+  kite sdk new <id> --lang <lang> [--type <command|inline>] [--dir <path>] [--with-catalog] [--with-git]
                               Scaffold a new plugin using the installed SDK
+
+  kite skill list [--local] [--dir <path>]
+                              List installed AI agent skills
+  kite skill install <name|path|gh:owner/repo[#subpath]> [--local] [--dir <path>] [--remote]
+                              Install an Agent Skill (defaults to ~/.agents/skills)
+  kite skill uninstall <name> [--local] [--dir <path>]
+                              Remove an installed Agent Skill
+  kite skill path [name] [--local] [--dir <path>]
+                              Print skills directory or installed skill path
 "#
     );
 }
@@ -494,26 +505,70 @@ fn handle_source(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn parse_type_filter(raw: &str) -> Result<Option<&'static str>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "all" => Ok(None),
+        "command" | "cmd" | "standard" => Ok(Some("command")),
+        "inline" | "command+inline" | "both" => Ok(Some("command+inline")),
+        other => Err(format!(
+            "Unknown plugin type '{}'. Expected: command, inline, all",
+            other
+        )),
+    }
+}
+
+fn installed_plugin_type(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path.join("plugin.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .map(|val| catalog::plugin_type_from_manifest_json(&val))
+        .unwrap_or_else(|| "command".to_string())
+}
+
 fn handle_catalog(args: &[String]) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
     match sub {
-        "list" => {
-            let mut src_filter: Option<&str> = None;
-            if let Some(pos) = args.iter().position(|a| a == "--source") {
-                src_filter = args.get(pos + 1).map(|s| s.as_str());
+        "list" | "search" => {
+            let mut src_filter: Option<String> = None;
+            let mut type_filter: Option<&'static str> = None;
+            let mut query: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                if let Some(v) = parse_flag_value(args, &mut i, "--source")? {
+                    src_filter = Some(v);
+                } else if let Some(v) = parse_flag_value(args, &mut i, "--type")? {
+                    type_filter = parse_type_filter(&v)?;
+                } else if let Some(v) = parse_flag_value(args, &mut i, "-t")? {
+                    type_filter = parse_type_filter(&v)?;
+                } else if args[i].starts_with('-') {
+                    return Err(format!("Unknown flag '{}'", args[i]));
+                } else if sub == "search" && query.is_none() {
+                    query = Some(args[i].clone());
+                    i += 1;
+                } else {
+                    return Err(format!("Unexpected argument '{}'", args[i]));
+                }
             }
-            let entries = catalog::query_catalog(None, src_filter)?;
+
+            let mut entries = catalog::query_catalog(query.as_deref(), src_filter.as_deref())?;
+            if let Some(tf) = type_filter {
+                entries.retain(|item| item.entry.plugin_type == tf);
+            }
             let installed: std::collections::HashSet<String> = catalog::list_installed_plugins()
                 .into_iter()
                 .map(|p| p.id)
                 .collect();
             if entries.is_empty() {
-                println!("No plugins found in catalogs.");
+                if let Some(q) = query {
+                    println!("No matching plugins for '{}'.", q);
+                } else {
+                    println!("No plugins found in catalogs.");
+                }
                 return Ok(());
             }
             println!(
-                "{:<22} {:<10} {:<12} {:<10} {}",
-                "ID", "VERSION", "SOURCE", "STATUS", "DESCRIPTION"
+                "{:<22} {:<10} {:<18} {:<12} {:<10} {}",
+                "ID", "VERSION", "TYPE", "SOURCE", "STATUS", "DESCRIPTION"
             );
             for item in entries {
                 let status = if installed.contains(&item.entry.id) {
@@ -522,38 +577,16 @@ fn handle_catalog(args: &[String]) -> Result<(), String> {
                     "available"
                 };
                 println!(
-                    "{:<22} {:<10} {:<12} {:<10} {}",
+                    "{:<22} {:<10} {:<18} {:<12} {:<10} {}",
                     item.entry.id,
                     if item.entry.version.is_empty() {
                         "-"
                     } else {
                         &item.entry.version
                     },
+                    catalog::plugin_type_display(&item.entry.plugin_type),
                     item.source_name,
                     status,
-                    item.entry.description
-                );
-            }
-            Ok(())
-        }
-        "search" => {
-            let query = args.get(1).map(|s| s.as_str()).unwrap_or("");
-            let entries = catalog::query_catalog(Some(query), None)?;
-            if entries.is_empty() {
-                println!("No matching plugins for '{}'.", query);
-                return Ok(());
-            }
-            println!("{:<22} {:<10} {:<12} {}", "ID", "VERSION", "SOURCE", "DESCRIPTION");
-            for item in entries {
-                println!(
-                    "{:<22} {:<10} {:<12} {}",
-                    item.entry.id,
-                    if item.entry.version.is_empty() {
-                        "-"
-                    } else {
-                        &item.entry.version
-                    },
-                    item.source_name,
                     item.entry.description
                 );
             }
@@ -567,16 +600,60 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("list");
     match sub {
         "list" => {
+            let mut type_filter: Option<&'static str> = None;
+            let mut enabled_filter: Option<bool> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                if let Some(v) = parse_flag_value(args, &mut i, "--type")? {
+                    type_filter = parse_type_filter(&v)?;
+                } else if let Some(v) = parse_flag_value(args, &mut i, "-t")? {
+                    type_filter = parse_type_filter(&v)?;
+                } else if args[i] == "--enabled" {
+                    enabled_filter = Some(true);
+                    i += 1;
+                } else if args[i] == "--disabled" {
+                    enabled_filter = Some(false);
+                    i += 1;
+                } else if args[i].starts_with('-') {
+                    return Err(format!("Unknown flag '{}'", args[i]));
+                } else {
+                    return Err(format!("Unexpected argument '{}'", args[i]));
+                }
+            }
+
             let items = catalog::list_installed_plugins();
             if items.is_empty() {
                 println!("No plugins installed.");
                 return Ok(());
             }
-            println!(
-                "{:<22} {:<10} {:<9} {:<12} {}",
-                "ID", "VERSION", "ENABLED", "ORIGIN", "PATH"
-            );
-            for p in items {
+            let cfg = config::load_config();
+            let shortcuts = commands::discover_plugin_shortcuts(Some(&cfg));
+            let inlines = commands::discover_inline_providers(Some(&cfg));
+            let pinned_inline = cfg.search.inline.provider.trim();
+            let mut shown = 0usize;
+            let mut inline_cap_ids = Vec::new();
+            for p in &items {
+                let ptype = installed_plugin_type(&p.path);
+                if ptype == "command+inline" && p.enabled {
+                    inline_cap_ids.push(p.id.clone());
+                }
+                if let Some(tf) = type_filter {
+                    if ptype != tf {
+                        continue;
+                    }
+                }
+                if let Some(ef) = enabled_filter {
+                    if p.enabled != ef {
+                        continue;
+                    }
+                }
+                if shown == 0 {
+                    println!(
+                        "{:<22} {:<10} {:<18} {:<9} {:<10} {:<14} {:<13} {}",
+                        "ID", "VERSION", "TYPE", "ENABLED", "ORIGIN", "SHORTCUT", "INLINE", "PATH"
+                    );
+                }
+                shown += 1;
                 let origin = if p.is_symlink {
                     "linked"
                 } else if let Some(m) = &p.meta {
@@ -584,14 +661,102 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
                 } else {
                     "local"
                 };
+                let sc_label = shortcuts
+                    .iter()
+                    .find(|s| s.plugin_id == p.id)
+                    .map(|s| {
+                        let mut parts = Vec::new();
+                        if !s.prefix.is_empty() {
+                            parts.push(s.prefix.clone());
+                        }
+                        if !s.shortcut.is_empty() {
+                            parts.push(s.shortcut.clone());
+                        }
+                        if parts.is_empty() {
+                            "-".to_string()
+                        } else {
+                            parts.join(" / ")
+                        }
+                    })
+                    .unwrap_or_else(|| "-".to_string());
+                let inline_label = if ptype != "command+inline" {
+                    "-".to_string()
+                } else if !cfg.search.inline.enabled {
+                    "global:off".to_string()
+                } else if let Some(ip) = inlines.iter().find(|ip| ip.plugin_id == p.id) {
+                    if !pinned_inline.is_empty() && pinned_inline == p.id {
+                        format!("pinned:p{}", ip.priority)
+                    } else {
+                        format!("yes:p{}", ip.priority)
+                    }
+                } else if !pinned_inline.is_empty() {
+                    "masked".to_string()
+                } else {
+                    "off".to_string()
+                };
                 println!(
-                    "{:<22} {:<10} {:<9} {:<12} {}",
+                    "{:<22} {:<10} {:<18} {:<9} {:<10} {:<14} {:<13} {}",
                     p.id,
                     p.version,
+                    catalog::plugin_type_display(&ptype),
                     if p.enabled { "yes" } else { "no" },
                     origin,
+                    sc_label,
+                    inline_label,
                     p.path.display()
                 );
+            }
+            if shown == 0 {
+                println!("No installed plugins match the requested filter.");
+                return Ok(());
+            }
+            if inline_cap_ids.len() > 1 {
+                println!("\nInline configuration (search.inline):");
+                if !cfg.search.inline.enabled {
+                    println!("  Inline search disabled globally (search.inline.enabled: false).");
+                } else if !pinned_inline.is_empty() {
+                    println!(
+                        "  Pinned provider: '{}' (active out of: {})",
+                        pinned_inline,
+                        inline_cap_ids.join(", ")
+                    );
+                } else if !cfg.search.inline.priority.is_empty() {
+                    println!(
+                        "  Ordered priority: [{}] (plugins: {})",
+                        cfg.search.inline.priority.join(", "),
+                        inline_cap_ids.join(", ")
+                    );
+                } else {
+                    let ordered: Vec<&str> = inlines.iter().map(|ip| ip.plugin_id.as_str()).collect();
+                    println!(
+                        "  Multiple Command + Inline plugins ({}) — current fallback order: [{}] (pin via search.inline.provider or search.inline.priority in config.yaml)",
+                        inline_cap_ids.join(", "),
+                        ordered.join(", ")
+                    );
+                }
+            }
+            let conflicts = commands::detect_plugin_shortcut_conflicts(&shortcuts);
+            if !conflicts.is_empty() {
+                println!("\nShortcut conflicts:");
+                for c in conflicts {
+                    if let Some(winner) = c.resolved_by {
+                        println!(
+                            "  {} '{}': {} (resolved to '{}' via override)",
+                            c.kind,
+                            c.trigger,
+                            c.all_plugins.join(", "),
+                            winner
+                        );
+                    } else {
+                        println!(
+                            "  {} '{}': {} (ambiguous — shows chooser; pin via plugins.<id>.{} in config.yaml)",
+                            c.kind,
+                            c.trigger,
+                            c.tied_plugins.join(", "),
+                            c.kind
+                        );
+                    }
+                }
             }
             Ok(())
         }
@@ -609,6 +774,7 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
                 println!("ID:          {}", c.entry.id);
                 println!("Name:        {}", c.entry.name);
                 println!("Version:     {}", c.entry.version);
+                println!("Type:        {}", catalog::plugin_type_display(&c.entry.plugin_type));
                 println!("Source:      {} ({})", c.source_name, c.source_url);
                 if !c.entry.author.is_empty() {
                     println!("Author:      {}", c.entry.author);
@@ -626,8 +792,32 @@ fn handle_plugin(args: &[String]) -> Result<(), String> {
             if let Some(ref ins) = installed {
                 let cfg = config::load_config();
                 let (enabled, merged) = config::effective_plugin_config(&ins.id, &ins.path, Some(&cfg));
+                let ptype = installed_plugin_type(&ins.path);
                 println!("Installed:   yes ({})", ins.path.display());
+                if cat.is_none() {
+                    println!("Type:        {}", catalog::plugin_type_display(&ptype));
+                }
                 println!("Enabled:     {}", enabled);
+                if ptype == "command+inline" {
+                    if !cfg.search.inline.enabled {
+                        println!("Inline:      disabled globally (search.inline.enabled: false)");
+                    } else if let Some(ip) = commands::discover_inline_providers(Some(&cfg))
+                        .into_iter()
+                        .find(|ip| ip.plugin_id == ins.id)
+                    {
+                        println!(
+                            "Inline:      yes (priority {}, min_chars {}, debounce {}ms)",
+                            ip.priority, ip.min_chars, ip.debounce_ms
+                        );
+                    } else if cfg.plugins.get(&ins.id).and_then(|e| e.inline) == Some(false) {
+                        println!("Inline:      disabled via config (plugins.{}.inline: false)", ins.id);
+                    } else if !cfg.search.inline.provider.trim().is_empty() {
+                        println!(
+                            "Inline:      masked by search.inline.provider: '{}'",
+                            cfg.search.inline.provider.trim()
+                        );
+                    }
+                }
                 println!("Effective:   {}", merged);
             } else {
                 println!("Installed:   no");
@@ -1127,6 +1317,7 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
         "new" | "init" => {
             let mut plugin_id: Option<String> = None;
             let mut lang: Option<String> = None;
+            let mut plugin_type = sdk::ScaffoldPluginType::Command;
             let mut out_dir: Option<String> = None;
             let mut with_catalog = false;
             let mut with_git = false;
@@ -1136,6 +1327,12 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                     lang = Some(v);
                 } else if let Some(v) = parse_flag_value(args, &mut i, "-l")? {
                     lang = Some(v);
+                } else if let Some(v) = parse_flag_value(args, &mut i, "--type")? {
+                    plugin_type = sdk::normalize_plugin_type(&v)?;
+                } else if let Some(v) = parse_flag_value(args, &mut i, "--plugin-type")? {
+                    plugin_type = sdk::normalize_plugin_type(&v)?;
+                } else if let Some(v) = parse_flag_value(args, &mut i, "-t")? {
+                    plugin_type = sdk::normalize_plugin_type(&v)?;
                 } else if let Some(v) = parse_flag_value(args, &mut i, "--dir")? {
                     out_dir = Some(v);
                 } else if args[i] == "--with-catalog" || args[i] == "--with-catalogue" {
@@ -1154,7 +1351,7 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                 }
             }
             let id = plugin_id.ok_or_else(|| {
-                "Usage: kite sdk new <plugin-id> --lang <lang> [--dir <path>] [--with-catalog] [--with-git]"
+                "Usage: kite sdk new <plugin-id> --lang <lang> [--type <command|inline>] [--dir <path>] [--with-catalog] [--with-git]"
                     .to_string()
             })?;
             let chosen_lang = lang.ok_or_else(|| {
@@ -1170,13 +1367,103 @@ fn handle_sdk(args: &[String]) -> Result<(), String> {
                 sdk::ScaffoldOptions {
                     with_catalog,
                     with_git,
+                    plugin_type,
                 },
             )?;
-            println!("Scaffolded '{}' ({}) plugin in {}", id, chosen_lang, dest.display());
+            println!(
+                "Scaffolded '{}' ({}, {}) plugin in {}",
+                id,
+                chosen_lang,
+                plugin_type.label(),
+                dest.display()
+            );
             Ok(())
         }
         other => Err(format!(
             "Unknown sdk command '{}'. Expected: list, install, uninstall, path, new",
+            other
+        )),
+    }
+}
+
+fn handle_skill(args: &[String]) -> Result<(), String> {
+    let first = args.first().map(|s| s.as_str()).unwrap_or("list");
+    let (effective_sub, mut i) = if args.is_empty() || first.starts_with('-') {
+        ("list", 0usize)
+    } else {
+        (first, 1usize)
+    };
+    let mut local = false;
+    let mut remote_only = false;
+    let mut custom_dir: Option<String> = None;
+    let mut pos: Option<String> = None;
+
+    while i < args.len() {
+        if args[i] == "--local" {
+            local = true;
+            i += 1;
+        } else if args[i] == "--remote" {
+            remote_only = true;
+            i += 1;
+        } else if let Some(v) = parse_flag_value(args, &mut i, "--dir")? {
+            custom_dir = Some(v);
+        } else if args[i].starts_with('-') {
+            return Err(format!("Unknown flag '{}'", args[i]));
+        } else if pos.is_none() {
+            pos = Some(args[i].clone());
+            i += 1;
+        } else {
+            return Err(format!("Unexpected argument '{}'", args[i]));
+        }
+    }
+
+    let custom_path = custom_dir.as_deref().map(std::path::Path::new);
+    match effective_sub {
+        "list" | "ls" => {
+            if pos.is_some() {
+                return Err("Usage: kite skill list [--local] [--dir <path>]".to_string());
+            }
+            let items = skill::list_skills(local, custom_path)?;
+            if items.is_empty() {
+                println!(
+                    "No skills installed in {}.",
+                    skill::resolve_skills_root(local, custom_path)?.display()
+                );
+                return Ok(());
+            }
+            println!("{:<20} {:<8} {}", "SKILL", "SCOPE", "PATH");
+            for it in items {
+                println!("{:<20} {:<8} {}", it.name, it.scope, it.path.display());
+            }
+            Ok(())
+        }
+        "install" | "add" => {
+            let target = pos.ok_or_else(|| {
+                "Usage: kite skill install <name|path|gh:owner/repo[#subpath]> [--local] [--dir <path>] [--remote]"
+                    .to_string()
+            })?;
+            let info = skill::install_skill(&target, local, custom_path, remote_only)?;
+            println!("Installed skill '{}' ({}) -> {}", info.name, info.scope, info.path.display());
+            Ok(())
+        }
+        "uninstall" | "remove" | "rm" => {
+            let name = pos.ok_or_else(|| {
+                "Usage: kite skill uninstall <name> [--local] [--dir <path>]".to_string()
+            })?;
+            let removed = skill::uninstall_skill(&name, local, custom_path)?;
+            println!("Removed skill '{}' from {}", name, removed.display());
+            Ok(())
+        }
+        "path" => {
+            let root = skill::resolve_skills_root(local, custom_path)?;
+            match pos {
+                Some(name) => println!("{}", root.join(skill::validate_skill_name(&name)?).display()),
+                None => println!("{}", root.display()),
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "Unknown skill command '{}'. Expected: list, install, uninstall, path",
             other
         )),
     }
@@ -1219,6 +1506,7 @@ fn main() {
         "catalog" => handle_catalog(&args[1..]),
         "plugin" | "plugins" => handle_plugin(&args[1..]),
         "sdk" | "sdks" => handle_sdk(&args[1..]),
+        "skill" | "skills" => handle_skill(&args[1..]),
         other => Err(format!("Unknown command '{}'. Run 'kite --help'.", other)),
     };
 

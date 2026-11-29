@@ -12,6 +12,12 @@
 | `entrypoint` | Conditional | `string` or `string[]` for NDJSON worker (required when not using an SDK or `__init__.py`) |
 | `command` | Conditional | `string` or `string[]` for JSON-RPC 2.0 worker (`initialize`, `search`, `handle_event`) |
 | `description` | Recommended | `string` — shown in Marketplace & `kite catalog list` |
+| `icon` | Optional | `string` — freedesktop icon name shown in root search |
+| `keywords` | Optional | `string` or `string[]` — extra search keywords in root results |
+| `prefix` | Optional | `string` — search-bar prefix shortcut (e.g. `"="`, `"!"`) that opens the plugin directly (user-overridable via `plugins.<id>.prefix`; `;`, `"`, `?` are reserved) |
+| `shortcut` | Optional | `string` — keybind shortcut (e.g. `"alt+c"`, `"ctrl+shift+g"`) that opens the plugin stage (user-overridable via `plugins.<id>.shortcut`) |
+| `plugin_type` | Optional | `"command"` (default) or `"command+inline"` (also inferred when `"inline"` triggers are defined) |
+| `inline` | Optional | `object` — declarative root-search inline subscription: `{enabled, priority, min_chars, debounce_ms, triggers: {require_digit, starts_with, contains_any, keywords, digit_with_any}}` (overridable via `search.inline` / `plugins.<id>.inline`) |
 | `glyph` | Optional | `string` — Nerd Font glyph (e.g. `"\uf6ff"`) |
 | `requires` | Optional | `string[]` — required CLI binaries |
 | `pip_requires` | Optional | `string[]` — required Python packages |
@@ -47,6 +53,7 @@ Multi-plugin repository:
 
 Host requests:
 - Search: `{"op": "search", "query": "...", "settings": {...}}`
+- Inline: `{"op": "inline", "query": "...", "settings": {...}}` (root-search inline query; workers not implementing `inline` may fall back to `search` or return `results: []`)
 - Event: `{"op": "event", "result_id": "...", "event": "activate|submit|change|filter", "value": ..., "inputs": {...}, "query": "...", "settings": {...}}`
 
 Plugin view response (`search` or `"type": "view"` on `event`):
@@ -199,12 +206,14 @@ Example structured `result.preview` node (using `column` + `row` + `type_label` 
 ```sh
 kite sdk list
 kite sdk install <go|rust|zig|python|all>
-kite sdk new <id> --lang <lang> [--dir <path>] [--with-catalog] [--with-git]
+kite sdk new <id> --lang <lang> [--type <command|inline>] [--dir <path>] [--with-catalog] [--with-git]
 
 kite source list | add <name> <url-or-path> | remove <name> | refresh [name]
-kite catalog list [--source <name>] | search <query>
+kite catalog list [--source <name>] [--type <command|inline>] | search <query> [--source <name>] [--type <command|inline>]
 
 kite plugin install <id|source/id|path|git-url|gh:owner/repo[#subpath]> [--build] [--install-deps|--no-deps] [-y]
 kite plugin update [id] [--build]
-kite plugin list | info <id> | config <id> | deps <id> [--install] [-y] | uninstall <id>
+kite plugin list [--type <command|inline>] [--enabled|--disabled] | info <id> | config <id> | deps <id> [--install] [-y] | uninstall <id>
+
+kite skill list | install <name|path|gh:owner/repo[#subpath]> [--local] [--dir <path>] [--remote] | uninstall <name> | path [name]
 ```

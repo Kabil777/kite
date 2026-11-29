@@ -144,11 +144,8 @@ void KiteLineEdit::paintEvent(QPaintEvent *ev)
         return;
     }
 
-    QStyleOptionFrame opt;
-    initStyleOption(&opt);
-    const QRect contents = style()->subElementRect(QStyle::SE_LineEditContents, &opt, this);
-    const QRect inner = contents.adjusted(2, 1, -2, -1);
-    if (!inner.isValid()) {
+    const QRect cr = cursorRect();
+    if (!cr.isValid()) {
         return;
     }
 
@@ -156,99 +153,101 @@ void KiteLineEdit::paintEvent(QPaintEvent *ev)
     const QFont f = font();
     const QFontMetricsF fm(f);
 
+    QStyleOptionFrame opt;
+    initStyleOption(&opt);
+    const QRect contents = style()->subElementRect(QStyle::SE_LineEditContents, &opt, this);
+
+    // QLineEdit::cursorRect() pads the cursor bounds horizontally by -5px when PM_TextCursorWidth is 0.
+    const qreal cix = cr.x() + 5.0;
+    const qreal topY = cr.y() + 1.0;
+    const qreal bh = std::max<qreal>(14.0, cr.height() - 2.0);
+
+    QColor blockColor = m_textCol.isValid() ? m_textCol.darker(118) : QColor(QStringLiteral("#cdcccd"));
+    blockColor.setAlpha(255);
+    QColor outlineColor = blockColor;
+    outlineColor.setAlpha(150);
+
+    QColor bgBase = m_bgCol.isValid() ? m_bgCol : QColor(QStringLiteral("#2a2b30"));
+    const double lum = 0.2126 * blockColor.redF() + 0.7152 * blockColor.greenF() + 0.0722 * blockColor.blueF();
+    QColor ink = (lum > 0.45)
+        ? bgBase.darker(220)
+        : QColor(QStringLiteral("#f1f2f5"));
+    ink.setAlpha(255);
+
     QTextLayout tl(t, f);
     tl.beginLayout();
     QTextLine line = tl.createLine();
     tl.endLayout();
 
-    const qreal lineH = std::max<qreal>(fm.height(), line.isValid() ? line.height() : fm.height());
-    const qreal textY = inner.y() + std::max<qreal>(0.0, (inner.height() - lineH) / 2.0);
-    const int by = int(std::max<qreal>(inner.y(), textY + std::round(fm.ascent() * 0.05)));
-    const int bottom = int(std::min<qreal>(height() - 1.0, textY + std::round(fm.ascent() + fm.descent() * 0.75)));
-    const int bh = std::max(14, bottom - by);
-
-    QColor blockColor = m_textCol.isValid() ? m_textCol.darker(122) : QColor(QStringLiteral("#c8cad0"));
-    blockColor.setAlpha(135);
-    QColor outlineColor = blockColor;
-    outlineColor.setAlpha(120);
-    const double lum = 0.2126 * blockColor.redF() + 0.7152 * blockColor.greenF() + 0.0722 * blockColor.blueF();
-    QColor ink = (lum > 0.45)
-        ? (m_bgCol.isValid() ? m_bgCol.darker(140) : QColor(QStringLiteral("#141519")))
-        : QColor(QStringLiteral("#f1f2f5"));
-    ink.setAlpha(255);
-
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, false);
+    qreal bx = cix;
+    qreal bw = std::max<qreal>(10.0, std::round(fm.horizontalAdvance(QLatin1Char('n'))));
+    qreal glyphClipW = 0.0;
+    qreal originX = cix;
+    const QString ph = placeholderText();
 
     if (t.isEmpty()) {
-        const QString ph = placeholderText();
-        const qreal firstW = !ph.isEmpty()
-            ? fm.horizontalAdvance(ph.at(0))
-            : fm.horizontalAdvance(QLatin1Char('n'));
-        const int bw = std::max(10, int(std::round(firstW)));
-        const QRect blockRect(inner.x(), by, bw, bh);
-        if (!hasFocus()) {
-            p.setPen(QPen(outlineColor, 1));
-            p.drawRect(blockRect.adjusted(0, 0, -1, -1));
-            return;
-        }
-        p.fillRect(blockRect, blockColor);
         if (!ph.isEmpty()) {
             QTextLayout ptl(ph, f);
             ptl.beginLayout();
-            ptl.createLine();
+            QTextLine pl = ptl.createLine();
             ptl.endLayout();
-            p.setClipRect(blockRect);
-            p.setPen(ink);
-            ptl.draw(&p, QPointF(inner.x(), textY));
+            const qreal adv = pl.isValid()
+                ? std::abs(pl.cursorToX(1) - pl.cursorToX(0))
+                : fm.horizontalAdvance(ph.at(0));
+            bw = std::max<qreal>(8.0, adv);
+            glyphClipW = adv;
         }
-        return;
+    } else {
+        const int tLen = int(t.size());
+        const int pos = std::clamp(cursorPosition(), 0, tLen);
+        const qreal xStart = line.isValid() ? line.cursorToX(pos) : 0.0;
+        originX = cix - std::round(xStart);
+        if (pos < tLen) {
+            const int charLen = (t.at(pos).isHighSurrogate() && pos + 1 < tLen) ? 2 : 1;
+            const qreal xEnd = line.isValid()
+                ? line.cursorToX(pos + charLen)
+                : (xStart + fm.horizontalAdvance(t.mid(pos, charLen)));
+            const qreal adv = std::abs(xEnd - xStart);
+            const qreal minW = t.at(pos).isSpace()
+                ? std::max<qreal>(8.0, fm.horizontalAdvance(QLatin1Char('n')) * 0.75)
+                : 6.0;
+            bw = std::max<qreal>(minW, adv);
+            glyphClipW = adv;
+        } else {
+            bx = cix + 1.0;
+        }
     }
 
-    const int tLen = int(t.size());
-    const int pos = std::clamp(cursorPosition(), 0, tLen);
-    int nextPos = pos;
-    if (pos < tLen) {
-        nextPos = pos + (t.at(pos).isHighSurrogate() && pos + 1 < tLen ? 2 : 1);
-    }
+    const QRectF blockRect(bx, topY, bw, bh);
 
-    const qreal xStart = line.isValid() ? line.cursorToX(pos) : 0.0;
-    const qreal xEnd = (pos < tLen && line.isValid())
-        ? line.cursorToX(nextPos)
-        : (xStart + fm.horizontalAdvance(QLatin1Char('n')));
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setClipRect(contents.adjusted(-2, 0, 2, 0));
 
-    qreal textOriginX = inner.x();
-    if (line.isValid() && line.naturalTextWidth() > inner.width()) {
-        const QRect cr = cursorRect();
-        const qreal curCenterX = cr.x() + (cr.width() / 2.0) + 0.5;
-        textOriginX = curCenterX - xStart;
-    }
-
-    qreal gx0 = textOriginX + xStart;
-    qreal gx1 = textOriginX + xEnd;
-    if (gx1 < gx0) std::swap(gx0, gx1);
-    const qreal rawW = gx1 - gx0;
-    const qreal minW = 8.0;
-    if (rawW < minW) {
-        const qreal pad = (minW - rawW) * 0.5;
-        gx0 -= pad;
-        gx1 += pad;
-    }
-    const int bx = std::max(inner.x() - 1, int(std::floor(gx0)));
-    const int bw = std::max(8, int(std::ceil(gx1)) - bx);
-    const QRect blockRect(bx, by, bw, bh);
-
-    p.setClipRect(inner.adjusted(-2, 0, 2, 0));
     if (!hasFocus()) {
         p.setPen(QPen(outlineColor, 1));
+        p.setBrush(Qt::NoBrush);
         p.drawRect(blockRect.adjusted(0, 0, -1, -1));
         return;
     }
 
     p.fillRect(blockRect, blockColor);
-    p.setClipRect(blockRect);
-    p.setPen(ink);
-    tl.draw(&p, QPointF(textOriginX, textY));
+
+    if (glyphClipW > 0.0) {
+        p.setClipRect(QRectF(cix, topY, glyphClipW, bh).intersected(blockRect));
+        p.setPen(ink);
+        if (t.isEmpty()) {
+            if (!ph.isEmpty()) {
+                QTextLayout ptl(ph, f);
+                ptl.beginLayout();
+                ptl.createLine();
+                ptl.endLayout();
+                ptl.draw(&p, QPointF(cix, cr.y()));
+            }
+        } else if (cursorPosition() < t.size()) {
+            tl.draw(&p, QPointF(originX, cr.y()));
+        }
+    }
 }
 
 SearchLeadButton::SearchLeadButton(QWidget *parent)

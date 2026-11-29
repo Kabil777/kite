@@ -33,8 +33,9 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
 2. **Scaffold the plugin.**
    Use `kite sdk new` instead of writing boilerplate by hand:
    ```sh
-   kite sdk new <plugin-id> --lang <go|rust|zig|python> --with-catalog --with-git
+   kite sdk new <plugin-id> --lang <go|rust|zig|python> [--type <command|inline>] --with-catalog --with-git
    ```
+   - `--type` (`command` default, or `inline` for `Command + Inline` plugins with starter `"inline"` triggers + `inline` handler).
    - `--with-catalog` writes/updates `catalogue.json` (`"schema": 2` pointer `"."` for standalone repos or `"./plugins/<id>"` inside a `plugins/` monorepo).
    - `--with-git` creates `.gitignore` (ignoring compiled artifacts and `.kite-sdk`) and runs `git init`.
 
@@ -49,6 +50,7 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
 4. **Follow critical `plugin.json` rules.**
    - **Compiled SDKs (`"sdk": "go" | "rust" | "zig"`):** omit `"entrypoint"`. `kite plugin install` compiles the source during staging into `~/.local/share/kite/bin/<id>`.
    - **Python SDK (`"sdk": "python"`):** omit `"entrypoint"` when using `__init__.py` (`python3 -m plugin_api`), or set `"entrypoint": ["python3", "plugin.py"]` for standalone scripts.
+   - **Plugin type (`"plugin_type"` & `"inline"`):** plugins default to **`Command`** (`"command"`, opened via command palette, `prefix`, or `shortcut`). To also subscribe to root-search inline queries (**`Command + Inline`**), set `"plugin_type": "command+inline"` and declare `"inline": {enabled, priority, min_chars, debounce_ms, triggers: {require_digit, starts_with, contains_any, keywords, digit_with_any}}` (Python plugins can implement `def inline(query, host)` and return `calc_result(...)` / `Result(..., expression=...)`; Go/Rust/Zig `serve` callbacks receive `"op": "inline"` automatically).
    - **Versioning:** always keep `"version"` as semver (e.g. `"0.1.0"`). `kite plugin update` compares installed vs upstream `plugin.json` `"version"` directly (no Git tags required).
    - **Dependencies:** declare CLI tools under `"requires"`, Python packages under `"pip_requires"`, and optional distro package mappings under `"packages"` (`arch`, `debian`, `fedora`, `opensuse`) so `kite plugin install --install-deps` / `kite plugin deps <id> --install` can install them.
    - **No daemon management by plugins:** never install binaries, modify compositor/user configs, or auto-start/manage background daemons (such as `awww-daemon`) from a plugin. Background services must be started and managed by the **user**, and documented in `HOWTO.md` and `README.md`.
@@ -64,11 +66,12 @@ Build KITE API v2 plugins that compile cleanly, render natively in `kite-shell`,
 6. **Validate and install via `kite` CLI.**
    Run the bundled validator script against the plugin directory (and optionally its compiled binary or entrypoint):
    ```sh
-   python3 scripts/verify_plugin.py <path-to-plugin-dir> [--run]
+   python3 scripts/verify_plugin.py <path-to-plugin-dir> [--run] [--inline] [--query "10$"]
    ```
    Then test real installation, inspection, and removal through `kite`:
    ```sh
    kite plugin install ./<plugin-id> --build --no-deps
+   kite plugin list --type inline   # or --type command
    kite plugin info <plugin-id>
    kite plugin deps <plugin-id>
    kite plugin uninstall <plugin-id>

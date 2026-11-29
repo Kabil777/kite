@@ -17,6 +17,8 @@ pub struct KiteCore {
     pub cfg: KiteConfig,
     pub apps: Vec<AppItem>,
     pub commands: Vec<CommandItem>,
+    pub plugin_shortcuts: Vec<commands::PluginShortcut>,
+    pub inline_providers: Vec<commands::InlineProvider>,
     pub favorites: Vec<String>,
     pub dmenu_items: Vec<String>,
     pub input: InputController,
@@ -79,12 +81,17 @@ pub extern "C" fn kite_core_new() -> *mut KiteCore {
     };
     let apps = apps::load_cached_desktop_applications().unwrap_or_default();
     let commands = commands::get_all_commands(Some(&cfg));
-    let input = InputController::from_config(&cfg);
+    let plugin_shortcuts = commands::discover_plugin_shortcuts(Some(&cfg));
+    let inline_providers = commands::discover_inline_providers(Some(&cfg));
+    let mut input = InputController::from_config(&cfg);
+    input.set_plugin_shortcuts(&plugin_shortcuts);
     let watcher = ConfigWatcher::spawn();
     Box::into_raw(Box::new(KiteCore {
         cfg,
         apps,
         commands,
+        plugin_shortcuts,
+        inline_providers,
         favorites,
         dmenu_items: Vec::new(),
         input,
@@ -136,7 +143,10 @@ pub unsafe extern "C" fn kite_core_reload_all(core: *mut KiteCore) {
         loaded_favs
     };
     c.commands = commands::get_all_commands(Some(&c.cfg));
+    c.plugin_shortcuts = commands::discover_plugin_shortcuts(Some(&c.cfg));
+    c.inline_providers = commands::discover_inline_providers(Some(&c.cfg));
     c.input.update_config(&c.cfg);
+    c.input.set_plugin_shortcuts(&c.plugin_shortcuts);
 }
 
 #[no_mangle]
@@ -288,6 +298,66 @@ pub unsafe extern "C" fn kite_core_record_and_launch_app(
 #[no_mangle]
 pub unsafe extern "C" fn kite_is_backend_query(q: *const c_char) -> bool {
     backend::is_backend_query(from_c_str(q))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_core_is_backend_query(
+    core: *const KiteCore,
+    q: *const c_char,
+) -> bool {
+    let query = from_c_str(q);
+    if core.is_null() {
+        return backend::is_backend_query(query);
+    }
+    let c = &*core;
+    backend::is_backend_query_for_providers(&c.inline_providers, query)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_core_inline_debounce_ms(
+    core: *const KiteCore,
+    q: *const c_char,
+) -> i32 {
+    if core.is_null() {
+        return 50;
+    }
+    let c = &*core;
+    let matched = commands::match_inline_providers(&c.inline_providers, from_c_str(q));
+    if matched.is_empty() {
+        90
+    } else {
+        commands::min_inline_debounce_ms(&matched)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kite_core_match_plugin_prefix_json(
+    core: *const KiteCore,
+    text: *const c_char,
+) -> *mut c_char {
+    if core.is_null() {
+        return ptr::null_mut();
+    }
+    let c = &*core;
+    match commands::match_plugin_prefix_full(&c.plugin_shortcuts, from_c_str(text)) {
+        Some(commands::PrefixMatchResult::Single { plugin_id, query }) => to_c_string(
+            json!({ "ambiguous": false, "plugin_id": plugin_id, "query": query }).to_string(),
+        ),
+        Some(commands::PrefixMatchResult::Conflict {
+            prefix,
+            query,
+            candidates,
+        }) => to_c_string(
+            json!({
+                "ambiguous": true,
+                "prefix": prefix,
+                "query": query,
+                "candidates": candidates,
+            })
+            .to_string(),
+        ),
+        None => ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -723,7 +793,8 @@ pub unsafe extern "C" fn kite_core_ex_commands_json(
         ("q", ":q — Quit / Back", "Pop current stage or close KITE"),
         ("set", ":set — Edit Settings", "Open ~/.config/kite/config.yaml"),
         ("u", ":u — Undo", "Undo last input bar edit"),
-        ("reg", ":reg — Registers", "Show active Vim registers"),
+        ("reg", ":reg — Registers", "Browse & paste Vim registers"),
+        ("delreg", ":delreg — Delete Register", "Clear a saved register (:delreg a or *)"),
     ] {
         if q_low.is_empty() || cmd.contains(&q_low) || title.to_lowercase().contains(&q_low) {
             items.push(ResultItem {

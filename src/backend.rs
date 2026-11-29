@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -224,11 +225,7 @@ fn map_dto(r: BackendResultDto) -> ResultItem {
         serde_json::Value::Null => String::new(),
         other => other.to_string(),
     };
-    let type_label = if r.id == "math" {
-        "Calculator".to_string()
-    } else {
-        kind_to_type_label(&r.kind, &r.id, &r.tag)
-    };
+    let type_label = kind_to_type_label(&r.kind, &r.id, &r.tag);
     ResultItem {
         id: r.id,
         title: r.title,
@@ -331,142 +328,16 @@ pub fn read_text_clipboard() -> Option<String> {
     None
 }
 
-fn has_month_name(low: &str) -> bool {
-    [
-        "jan ", "january ", "feb ", "february ", "mar ", "march ", "apr ", "april ", "may ",
-        "jun ", "june ", "jul ", "july ", "aug ", "august ", "sep ", "sept ", "september ",
-        "oct ", "october ", "nov ", "november ", "dec ", "december ",
-    ]
-    .iter()
-    .any(|m| low.contains(m))
+pub fn is_backend_query_for_providers(
+    providers: &[crate::commands::InlineProvider],
+    q: &str,
+) -> bool {
+    is_backend_query(q) || !crate::commands::match_inline_providers(providers, q).is_empty()
 }
 
 pub fn is_backend_query(q: &str) -> bool {
     let t = q.trim();
-    if t.is_empty() {
-        return false;
-    }
-    if t.starts_with('=') || t.starts_with('?') || t.starts_with("plugin:") || t.starts_with('#') {
-        return true;
-    }
-    let low = t.to_lowercase();
-    if matches!(low.as_str(), "now" | "today" | "tomorrow" | "yesterday" | "time" | "pi" | "tau") {
-        return true;
-    }
-    let has_digit = t.chars().any(|c| c.is_ascii_digit());
-    let has_op = t.contains('+')
-        || t.contains('*')
-        || t.contains('/')
-        || t.contains('^')
-        || t.contains('%')
-        || t.contains('×')
-        || t.contains('÷')
-        || t.contains('$')
-        || t.contains('€')
-        || t.contains('£')
-        || t.contains('¥')
-        || t.contains('₹')
-        || t.contains('₿')
-        || (t.contains('-') && has_digit);
-    let has_math_fn = [
-        "sin", "cos", "tan", "cot", "sec", "csc", "asin", "acos", "atan", "acot", "asec", "acsc",
-        "sinh", "cosh", "tanh", "coth", "sech", "csch", "asinh", "acosh", "atanh",
-        "sqrt", "cbrt", "log", "ln", "abs", "round", "floor", "ceil", "exp", "factorial",
-        "gcd", "lcm", "min", "max", "sum", "solve", "integrate", "limit", "simplify", "factor", "expand",
-    ]
-    .iter()
-    .any(|f| {
-        low.starts_with(f)
-            && matches!(
-                low.as_bytes().get(f.len()),
-                None | Some(b'(') | Some(b' ') | Some(b'0'..=b'9')
-            )
-    });
-    let has_raycast_phrase = low.starts_with("time in ")
-        || low.starts_with("now in ")
-        || low.starts_with("time diff ")
-        || low.starts_with("diff ")
-        || low.starts_with("days until ")
-        || low.starts_with("days since ")
-        || low.starts_with("days between ")
-        || low.starts_with("days left")
-        || low.starts_with("workdays ")
-        || low.starts_with("workhours ")
-        || low.starts_with("transfer ")
-        || low.starts_with("contrast ")
-        || low.starts_with("lighten ")
-        || low.starts_with("darken ")
-        || low.starts_with("saturate ")
-        || low.starts_with("desaturate ")
-        || low.starts_with("invert ")
-        || low.starts_with("complementary ")
-        || low.starts_with("mix ")
-        || low.starts_with("molar mass")
-        || low.starts_with("molecular ")
-        || low.starts_with("speed of light")
-        || low.starts_with("speed of sound")
-        || low.starts_with("standard gravity")
-        || low.starts_with("gravity")
-        || low.starts_with("planck constant")
-        || low.starts_with("avogadro constant")
-        || low.starts_with("boltzmann constant")
-        || low.starts_with("gravitational constant")
-        || low.starts_with("elementary charge")
-        || low.contains(" as fraction")
-        || low.contains(" as mixed")
-        || low.contains(" as improper")
-        || low.contains(" as rgb")
-        || low.contains(" as hex")
-        || low.contains(" as hsl")
-        || low.contains(" as oklch")
-        || low.contains(" as cmyk")
-        || low.contains(" to base ")
-        || low.contains(" in base ")
-        || low.contains(" to hex")
-        || low.contains(" in hex")
-        || low.contains(" to binary")
-        || low.contains(" in binary")
-        || low.contains(" to octal")
-        || low.contains(" in octal")
-        || low.contains(" to timespan")
-        || low.contains(" to hz")
-        || low.contains(" to nearest ")
-        || low.contains("square root")
-        || low.contains("cube root")
-        || low.contains("hue of ")
-        || low.contains("saturation of ")
-        || low.contains("lightness of ")
-        || low.contains("luminance of ")
-        || low.contains(" ago")
-        || low.contains(" from now")
-        || low.contains(" from today")
-        || (low.starts_with("week ") && has_digit)
-        || (low.contains(" in ") && low.contains(" weeks"))
-        || ((low.contains("today") || low.contains("tomorrow") || low.contains("yesterday")
-            || low.contains("monday") || low.contains("tuesday") || low.contains("wednesday")
-            || low.contains("thursday") || low.contains("friday") || low.contains("saturday")
-            || low.contains("sunday") || has_month_name(&low))
-            && (low.contains('+') || low.contains('-')));
-    let has_curr_prefix = ["usd", "eur", "gbp", "jpy", "inr", "cad", "aud", "chf", "btc", "eth", "sol"]
-        .iter()
-        .any(|c| low.contains(c) && has_digit);
-    let has_math_kw = low.contains(" in ")
-        || low.contains(" to ")
-        || low.contains(" as ")
-        || low.contains(" of ")
-        || low.contains(" off ")
-        || low.contains(" tip ")
-        || low.contains(" discount")
-        || low.contains(" split ")
-        || low.contains(" between ")
-        || low.contains(" plus ")
-        || low.contains(" minus ")
-        || low.contains(" times ")
-        || low.contains(" divided ")
-        || low.contains(" mod ")
-        || low.contains(" power")
-        || low.contains("percent");
-    has_math_fn || has_raycast_phrase || has_curr_prefix || (has_digit && (has_op || has_math_kw))
+    t.starts_with('?') || t.starts_with("plugin:")
 }
 
 pub fn resolve_howto_plugin_id(
@@ -723,7 +594,7 @@ struct Api2Worker {
     rpc_seq: u64,
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout_rx: mpsc::Receiver<Result<String, String>>,
 }
 
 impl Drop for Api2Worker {
@@ -892,6 +763,29 @@ impl Api2Worker {
             .take()
             .ok_or_else(|| format!("Plugin {} stdout unavailable", plugin_id))?;
 
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(Err("Plugin worker closed stdout".to_string()));
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+
         let mut worker = Self {
             plugin_id: plugin_id.to_string(),
             plugin_dir: plugin_dir.to_path_buf(),
@@ -899,7 +793,7 @@ impl Api2Worker {
             rpc_seq: 1,
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout_rx: rx,
         };
 
         if worker.protocol == WorkerProtocol::JsonRpc {
@@ -915,12 +809,21 @@ impl Api2Worker {
                 }
             });
             worker.rpc_seq += 1;
-            let _ = worker.send_raw_line(&init)?;
+            let _ = worker.send_raw_line(&init, None)?;
         }
         Ok(worker)
     }
 
-    fn send_raw_line(&mut self, req: &serde_json::Value) -> Result<String, String> {
+    fn kill_and_reap(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn send_raw_line(
+        &mut self,
+        req: &serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<String, String> {
         let mut payload = serde_json::to_string(req).map_err(|e| e.to_string())?;
         payload.push('\n');
         self.stdin
@@ -928,17 +831,31 @@ impl Api2Worker {
             .map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
 
-        let mut line = String::new();
-        let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("Plugin worker closed stdout".to_string());
+        match timeout {
+            Some(dur) => match self.stdout_rx.recv_timeout(dur) {
+                Ok(res) => res,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.kill_and_reap();
+                    Err(format!("Plugin {} timed out", self.plugin_id))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("Plugin worker closed stdout".to_string())
+                }
+            },
+            None => match self.stdout_rx.recv() {
+                Ok(res) => res,
+                Err(_) => Err("Plugin worker closed stdout".to_string()),
+            },
         }
-        Ok(line)
     }
 
-    fn call_once(&mut self, req: &serde_json::Value) -> Result<String, String> {
+    fn call_once(
+        &mut self,
+        req: &serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<String, String> {
         if self.protocol == WorkerProtocol::Ndjson {
-            return self.send_raw_line(req);
+            return self.send_raw_line(req, timeout);
         }
 
         let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("search");
@@ -983,7 +900,7 @@ impl Api2Worker {
             })
         };
 
-        let raw = self.send_raw_line(&rpc_req)?;
+        let raw = self.send_raw_line(&rpc_req, timeout)?;
         let val: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON-RPC output: {}", e))?;
         if let Some(err) = val.get("error") {
@@ -1015,9 +932,61 @@ impl Api2Worker {
     }
 }
 
-fn api2_workers() -> &'static Mutex<HashMap<String, Arc<Mutex<Api2Worker>>>> {
-    static WORKERS: OnceLock<Mutex<HashMap<String, Arc<Mutex<Api2Worker>>>>> = OnceLock::new();
+type WorkerSlot = Arc<Mutex<Option<Api2Worker>>>;
+
+fn api2_workers() -> &'static Mutex<HashMap<String, WorkerSlot>> {
+    static WORKERS: OnceLock<Mutex<HashMap<String, WorkerSlot>>> = OnceLock::new();
     WORKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn call_api2_worker_with_timeout(
+    plugin_id: &str,
+    plugin_dir: &Path,
+    req: &serde_json::Value,
+    timeout: Option<Duration>,
+) -> Result<String, String> {
+    // Only lock the global worker map briefly to get/create this plugin's slot so
+    // parallel inline fan-out can spawn and call distinct plugins concurrently.
+    let worker_arc = {
+        let mut map = api2_workers().lock().map_err(|_| "Worker lock poisoned".to_string())?;
+        map.entry(plugin_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone()
+    };
+
+    let mut slot = worker_arc.lock().map_err(|_| "Plugin worker lock poisoned".to_string())?;
+    let needs_spawn = match slot.as_mut() {
+        Some(w) => w.plugin_dir != plugin_dir || w.child.try_wait().ok().flatten().is_some(),
+        None => true,
+    };
+    if needs_spawn {
+        *slot = Some(Api2Worker::spawn(plugin_id, plugin_dir)?);
+    }
+
+    let first_attempt = slot.as_mut().unwrap().call_once(req, timeout);
+    match first_attempt {
+        Ok(line) => Ok(line),
+        Err(err) => {
+            if timeout.is_some() {
+                // On bounded inline calls, evict failed/timed-out worker immediately instead of blocking on retry.
+                if let Some(mut old) = slot.take() {
+                    old.kill_and_reap();
+                }
+                return Err(err);
+            }
+            if let Some(mut old) = slot.take() {
+                old.kill_and_reap();
+            }
+            let mut respawned = Api2Worker::spawn(plugin_id, plugin_dir)?;
+            let res = respawned.call_once(req, None);
+            if res.is_ok() {
+                *slot = Some(respawned);
+            } else {
+                respawned.kill_and_reap();
+            }
+            res
+        }
+    }
 }
 
 fn call_api2_worker(
@@ -1025,29 +994,126 @@ fn call_api2_worker(
     plugin_dir: &Path,
     req: &serde_json::Value,
 ) -> Result<String, String> {
-    let worker_arc = {
-        let mut map = api2_workers().lock().map_err(|_| "Worker lock poisoned".to_string())?;
-        if let Some(existing) = map.get(plugin_id) {
-            existing.clone()
-        } else {
-            let spawned = Arc::new(Mutex::new(Api2Worker::spawn(plugin_id, plugin_dir)?));
-            map.insert(plugin_id.to_string(), spawned.clone());
-            spawned
-        }
-    };
+    call_api2_worker_with_timeout(plugin_id, plugin_dir, req, None)
+}
 
-    let mut worker = worker_arc.lock().map_err(|_| "Plugin worker lock poisoned".to_string())?;
-    let dir_changed = worker.plugin_dir != plugin_dir;
-    if dir_changed || worker.child.try_wait().ok().flatten().is_some() {
-        *worker = Api2Worker::spawn(plugin_id, plugin_dir)?;
+fn run_api2_inline_in_dir(
+    provider: &crate::commands::InlineProvider,
+    plugin_dir: &Path,
+    query: &str,
+    cfg: &KiteConfig,
+    timeout: Duration,
+) -> Option<Vec<ResultItem>> {
+    let (enabled, settings_val) =
+        crate::config::effective_plugin_config(&provider.plugin_id, plugin_dir, Some(cfg));
+    if !enabled {
+        return None;
     }
-    match worker.call_once(req) {
-        Ok(line) => Ok(line),
-        Err(_) => {
-            *worker = Api2Worker::spawn(plugin_id, plugin_dir)?;
-            worker.call_once(req)
-        }
+
+    let req = serde_json::json!({
+        "op": "inline",
+        "query": query,
+        "settings": settings_val,
+    });
+    let mut line = call_api2_worker_with_timeout(&provider.plugin_id, plugin_dir, &req, Some(timeout)).ok()?;
+    let mut resp: BackendResponse = serde_json::from_str(&line).ok()?;
+
+    // Backwards compatibility for workers that only implement op="search".
+    if resp.status == "error"
+        && resp
+            .error
+            .as_deref()
+            .is_some_and(|e| e.to_ascii_lowercase().contains("unknown op"))
+    {
+        let fallback_req = serde_json::json!({
+            "op": "search",
+            "query": query,
+            "settings": settings_val,
+        });
+        line = call_api2_worker_with_timeout(
+            &provider.plugin_id,
+            plugin_dir,
+            &fallback_req,
+            Some(timeout),
+        )
+        .ok()?;
+        resp = serde_json::from_str(&line).ok()?;
     }
+
+    if resp.status == "error" || resp.results.is_empty() {
+        return None;
+    }
+
+    let default_tag = if provider.plugin_name.is_empty() {
+        provider.plugin_id.as_str()
+    } else {
+        provider.plugin_name.as_str()
+    };
+    let mut mapped: Vec<ResultItem> = resp
+        .results
+        .into_iter()
+        .map(|dto| {
+            let has_tag = !dto.tag.trim().is_empty();
+            let mut item = map_dto(dto);
+            if !has_tag {
+                item.type_label = default_tag.to_string();
+            }
+            item
+        })
+        .collect();
+    if mapped.len() > 24 {
+        mapped.truncate(24);
+    }
+    Some(mapped)
+}
+
+fn query_inline_providers_resolved<F>(
+    providers: &[crate::commands::InlineProvider],
+    query: &str,
+    cfg: &KiteConfig,
+    timeout: Duration,
+    resolve_dir: F,
+) -> Vec<ResultItem>
+where
+    F: Fn(&str) -> Option<PathBuf> + Sync,
+{
+    let matched = crate::commands::match_inline_providers(providers, query);
+    if matched.is_empty() {
+        return Vec::new();
+    }
+
+    let results_by_rank: Vec<Option<Vec<ResultItem>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = matched
+            .iter()
+            .map(|p| {
+                let resolver = &resolve_dir;
+                s.spawn(move || {
+                    let dir = resolver(&p.plugin_id)?;
+                    run_api2_inline_in_dir(p, &dir, query, cfg, timeout)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    });
+
+    // Single-winner inline policy: keep only the highest-priority non-empty response.
+    results_by_rank
+        .into_iter()
+        .flatten()
+        .find(|items| !items.is_empty())
+        .unwrap_or_default()
+}
+
+pub fn query_inline_providers_with_timeout(
+    providers: &[crate::commands::InlineProvider],
+    query: &str,
+    cfg: &KiteConfig,
+    timeout: Duration,
+) -> Vec<ResultItem> {
+    query_inline_providers_resolved(providers, query, cfg, timeout, find_plugin_dir)
 }
 
 fn run_api2_plugin_search(
@@ -1185,12 +1251,6 @@ pub fn query_backend_full_with_dir(
                     ..Default::default()
                 });
             }
-            "math" | "calculator" => {
-                if subq.is_empty() {
-                    return Ok(BackendQueryResult::default());
-                }
-                return run_api2_plugin_search("calculator", subq, cfg);
-            }
             other => {
                 return run_api2_plugin_search(other, subq, cfg);
             }
@@ -1204,8 +1264,13 @@ pub fn query_backend_full_with_dir(
         });
     }
 
-    // Root calculator & Raycast natural language queries via standalone calculator plugin
-    run_api2_plugin_search("calculator", clean, cfg)
+    let providers = crate::commands::discover_inline_providers(Some(cfg));
+    let timeout = Duration::from_millis(cfg.search.inline.timeout_ms.clamp(20, 5000));
+    let items = query_inline_providers_with_timeout(&providers, clean, cfg, timeout);
+    Ok(BackendQueryResult {
+        items,
+        ..Default::default()
+    })
 }
 
 pub fn query_backend(query: &str, cfg: &KiteConfig) -> Option<Vec<ResultItem>> {
@@ -1323,35 +1388,16 @@ mod tests {
     use crate::config::load_config;
 
     #[test]
-    fn test_query_math() {
-        let cfg = load_config();
-        let res = query_backend("25 * 4", &cfg);
-        assert!(res.is_some());
-        let items = res.unwrap();
-        assert!(!items.is_empty());
-        assert_eq!(items[0].title, "100");
-
-        for q in [
-            "1+",
-            "2+3*",
-            "100 usd in gbp",
-            "3.3 to nearest quarter",
-            "5:00 min/km in km/h",
-            "molar mass of C6H12O6",
-            "time in tokyo",
-        ] {
-            let out = query_backend(q, &cfg);
-            assert!(out.is_some(), "Expected result for Raycast query: {}", q);
-        }
-    }
-
-    #[test]
     fn test_plugin_settings_snapshot() {
         let mut cfg = load_config();
         cfg.plugins.insert(
             "gopass".to_string(),
             crate::config::PluginEntry {
                 enabled: Some(true),
+                prefix: None,
+                shortcut: None,
+                inline: None,
+                inline_priority: None,
                 config: serde_json::json!({ "store": "work" }),
             },
         );
@@ -1362,16 +1408,14 @@ mod tests {
     #[test]
     fn test_all_plugin_modes() {
         let cfg = load_config();
-        for mode in ["clipboard", "emoji", "files", "windows", "calculator", "gopass", "hyprland-wallpapers"] {
+        for mode in ["clipboard", "emoji", "files", "windows"] {
             let res = query_backend_with_dir(&format!("plugin:{}", mode), &cfg, Some("~"));
             assert!(res.is_ok(), "plugin:{} failed: {:?}", mode, res);
             println!("plugin:{} -> {} items", mode, res.unwrap().len());
         }
         let cmds = crate::commands::get_all_commands(Some(&cfg));
         assert!(cmds.iter().any(|c| c.id == "cmd:clipboard" && c.action_type == "mode"));
-        assert!(cmds.iter().any(|c| c.id == "plugin:calculator" && c.action_type == "plugin"));
-        assert!(cmds.iter().any(|c| c.id == "plugin:gopass" && c.action_type == "plugin"));
-        assert!(cmds.iter().any(|c| c.id == "plugin:hyprland-wallpapers" && c.action_type == "plugin"));
+        assert!(!cmds.iter().any(|c| c.id == "cmd:math"));
     }
 
     #[test]
@@ -1506,5 +1550,123 @@ for line in sys.stdin:
 
         let _ = std::fs::remove_dir_all(&rpc_dir);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_inline_concurrent_fanout_timeout_and_single_winner() {
+        let base = std::env::temp_dir().join(format!("kite-inline-fanout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let slow_dir = base.join("slow-calc");
+        let fast_dir = base.join("fast-calc");
+        let winner_dir = base.join("winner-calc");
+        for d in [&slow_dir, &fast_dir, &winner_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        std::fs::write(
+            slow_dir.join("plugin.json"),
+            r#"{"id":"slow-calc","name":"Slow Calc","entrypoint":["python3","w.py"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            slow_dir.join("w.py"),
+            "import json, sys, time\nfor l in sys.stdin:\n    time.sleep(0.8)\n    print(json.dumps({'status':'ok','results':[{'id':'s1','title':'slow','kind':'copy','value':'slow'}]}), flush=True)\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            fast_dir.join("plugin.json"),
+            r#"{"id":"fast-calc","name":"Fast Calc","entrypoint":["python3","w.py"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            fast_dir.join("w.py"),
+            "import json, sys\nfor l in sys.stdin:\n    q = json.loads(l).get('query', '')\n    print(json.dumps({'status':'ok','results':[{'id':'f1','title':'4','expression':q,'kind':'copy','value':'4'}]}), flush=True)\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            winner_dir.join("plugin.json"),
+            r#"{"id":"winner-calc","name":"Winner Calc","entrypoint":["python3","w.py"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            winner_dir.join("w.py"),
+            "import json, sys\nfor l in sys.stdin:\n    q = json.loads(l).get('query', '')\n    res = [] if 'empty' in q else [{'id':'w1','title':'42','expression':q,'kind':'copy','value':'42'}]\n    print(json.dumps({'status':'ok','results':res}), flush=True)\n",
+        )
+        .unwrap();
+
+        let triggers = crate::commands::InlineTriggers {
+            contains_any: vec!["+".into(), "$".into()],
+            ..Default::default()
+        };
+        let make_p = |id: &str, name: &str, prio: i32| crate::commands::InlineProvider {
+            plugin_id: id.to_string(),
+            plugin_name: name.to_string(),
+            role: "stage".to_string(),
+            priority: prio,
+            priority_from_config: false,
+            is_user_dir: false,
+            min_chars: 2,
+            debounce_ms: 40,
+            triggers: triggers.clone(),
+        };
+
+        let resolver = |pid: &str| -> Option<PathBuf> {
+            match pid {
+                "slow-calc" => Some(slow_dir.clone()),
+                "fast-calc" => Some(fast_dir.clone()),
+                "winner-calc" => Some(winner_dir.clone()),
+                _ => None,
+            }
+        };
+
+        let cfg = load_config();
+        // 1. Slow higher-priority worker times out cleanly at 120ms without blocking fast-calc
+        let providers_timeout = vec![
+            make_p("slow-calc", "Slow Calc", 200),
+            make_p("fast-calc", "Fast Calc", 100),
+        ];
+        let t0 = std::time::Instant::now();
+        let out1 = query_inline_providers_resolved(
+            &providers_timeout,
+            "2+2",
+            &cfg,
+            Duration::from_millis(120),
+            resolver,
+        );
+        assert!(t0.elapsed() < Duration::from_millis(600));
+        assert_eq!(out1.len(), 1);
+        assert_eq!(out1[0].title, "4");
+        assert_eq!(out1[0].type_label, "Fast Calc");
+
+        // 2. Single-winner policy: winner-calc (150) wins exclusively over fast-calc (100)
+        let providers_win = vec![
+            make_p("winner-calc", "Winner Calc", 150),
+            make_p("fast-calc", "Fast Calc", 100),
+        ];
+        let out2 = query_inline_providers_resolved(
+            &providers_win,
+            "2+2",
+            &cfg,
+            Duration::from_millis(400),
+            resolver,
+        );
+        assert_eq!(out2.len(), 1);
+        assert_eq!(out2[0].title, "42");
+
+        // 3. Opt-out fallback: when winner-calc returns [], fast-calc serves cleanly
+        let out3 = query_inline_providers_resolved(
+            &providers_win,
+            "empty+2",
+            &cfg,
+            Duration::from_millis(400),
+            resolver,
+        );
+        assert_eq!(out3.len(), 1);
+        assert_eq!(out3[0].title, "4");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

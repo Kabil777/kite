@@ -80,8 +80,8 @@ Config lives at `$XDG_CONFIG_HOME/kite/config.yaml` (`~/.config/kite/config.yaml
 | `kite source add <name> <url-or-path>` | Validate, index, and save a catalog source (`catalogue.json` URL or local dir/file) into `config.yaml` |
 | `kite source remove <name>` | Remove a catalog source from `config.yaml` and clear its cached index |
 | `kite source refresh [name]` | Fetch & re-hydrate schema-2 pointer catalogs into `$XDG_CACHE_HOME/kite/catalogs/` |
-| `kite catalog list [--source <name>]` | List catalog plugins with upstream `plugin.json` version and install status |
-| `kite catalog search <query>` | Search cached catalog plugins by ID, name, or description |
+| `kite catalog list [--source <name>] [--type <command\|inline>]` | List catalog plugins with upstream `plugin.json` version, type (`Command` / `Command + Inline`), and install status |
+| `kite catalog search <query> [--source <name>] [--type <command\|inline>]` | Search cached catalog plugins by ID, name, or description |
 
 ---
 
@@ -91,7 +91,7 @@ Manual symlinks live in `~/.config/kite/plugin/<id>` and always override managed
 
 | Command | Description |
 | --- | --- |
-| `kite plugin list` | List installed/linked plugins (`ID`, `VERSION`, `ENABLED`, `ORIGIN`, `PATH`) |
+| `kite plugin list [--type <command\|inline>] [--enabled \| --disabled]` | List installed/linked plugins (`ID`, `VERSION`, `TYPE`, `ENABLED`, `ORIGIN`, `SHORTCUT`, `INLINE`, `PATH`) and active `search.inline` / shortcut conflict notes |
 | `kite plugin info <id>` | Show catalog metadata, install location, effective config JSON, and dependency status |
 | `kite plugin config <id>` | Print an installed plugin's bundled default `config.yaml` |
 | `kite plugin install <target> [flags]` | Install from `<id>`, `<source>/<id>`, local directory (`<path>`), Git URL, or `gh:owner/repo[#subpath]` |
@@ -111,7 +111,7 @@ Manual symlinks live in `~/.config/kite/plugin/<id>` and always override managed
 Examples:
 ```sh
 kite plugin install calculator --install-deps
-kite plugin install gh:Kabil777/kite_plugins#plugins/hyprland-wallpapers
+kite plugin install gh:Kabil777/kite_plugins#plugins/wallpapers
 kite plugin install ./my-plugin --build
 kite plugin update go-ports --build --no-deps
 ```
@@ -144,9 +144,38 @@ Installed SDKs live under `$XDG_DATA_HOME/kite-shell/sdk/<lang>/` (overridable v
 | Flag | Description |
 | --- | --- |
 | `-l <lang>`, `--lang <lang>` | Target SDK language (`rust`, `go`, `zig`, `python`) |
+| `-t <type>`, `--type <type>` | Plugin type: `command` (`Command`, default) or `inline` (`Command + Inline` with starter triggers & `expression` handling) |
 | `--dir <path>` | Output directory (defaults to `./<id>`) |
 | `--with-catalog` | Create/update `catalogue.json` (`schema: 2` pointer `"."` for standalone, or `"./plugins/<id>"` when under `plugins/<id>`) |
 | `--with-git` | Generate `.gitignore` (ignores build outputs & `.kite-sdk`) and run `git init` |
+
+---
+
+## Agent Skills (`kite skill`)
+
+Skills follow the open `SKILL.md` standard and install by default into `~/.agents/skills/<name>` (overridable via `KITE_SKILLS_DIR`, `--local` for `./.agents/skills/<name>`, or `--dir <path>`).
+
+| Command | Alias | Description |
+| --- | --- | --- |
+| `kite skill list [--local] [--dir <path>]` | `ls` | List installed skills (global `~/.agents/skills` and local `./.agents/skills`) |
+| `kite skill install <target> [flags]` | `add` | Install a bundled skill (`kite-plugin`), local directory, or Git repo (`gh:owner/repo#skills/<name>`) |
+| `kite skill uninstall <name> [--local] [--dir <path>]` | `remove`, `rm` | Remove an installed skill |
+| `kite skill path [name] [--local] [--dir <path>]` | — | Print the skills directory or installed skill path |
+
+### `kite skill install` Flags
+
+| Flag | Description |
+| --- | --- |
+| `--local` | Install into `./.agents/skills/` in the current project instead of `~/.agents/skills/` |
+| `--dir <path>` | Custom target skills directory (e.g. `~/.claude/skills`) |
+| `--remote` | Skip local checkouts/bundles and clone directly from GitHub |
+
+Examples:
+```sh
+kite skill install kite-plugin
+kite skill install kite-plugin --local
+kite skill install gh:owner/repo#skills/my-skill
+```
 
 ---
 
@@ -158,6 +187,7 @@ Installed SDKs live under `$XDG_DATA_HOME/kite-shell/sdk/<lang>/` (overridable v
 | `XDG_DATA_HOME` | Overrides `~/.local/share` (`kite/plugins/`, `kite/bin/`, `kite/clipboard/`, `kite-shell/sdk/`) |
 | `XDG_CACHE_HOME` | Overrides `~/.cache` (`kite/catalogs/`, thumbnails, icon path cache) |
 | `KITE_SDK_DIR` | Overrides SDK root directory (`~/.local/share/kite-shell/sdk`) |
+| `KITE_SKILLS_DIR` | Overrides global Agent Skills root directory (`~/.agents/skills`) |
 | `KITE_PLUGIN_API_DIR` | Overrides directory containing shared `plugin_api.py` |
 | `KITE_NO_AUTO_WATCH` | Disables auto-starting background clipboard/config watchers |
 | `KITE_PROFILE_BOOT` | Prints Qt6/Rust startup timing breakdown (`stderr`) |

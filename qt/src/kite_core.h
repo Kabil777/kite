@@ -33,6 +33,9 @@ bool kite_core_toggle_favorite(KiteCore *core, const char *item_id);
 char *kite_core_record_and_launch_app(KiteCore *core, const char *item_id, const char *exec_cmd);
 
 bool kite_is_backend_query(const char *q);
+bool kite_core_is_backend_query(const KiteCore *core, const char *q);
+int32_t kite_core_inline_debounce_ms(const KiteCore *core, const char *q);
+char *kite_core_match_plugin_prefix_json(const KiteCore *core, const char *text);
 char *kite_query_backend_json(const char *cfg_json, const char *query, const char *files_dir);
 char *kite_run_plugin_event_json(
     const char *cfg_json,

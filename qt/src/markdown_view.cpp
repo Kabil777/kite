@@ -396,7 +396,7 @@ public:
         const QFont::Weight weight = (level <= 2) ? QFont::Bold : QFont::DemiBold;
         const QColor col = (level == 4) ? KiteTheme::withAlpha(theme.text, 0.78) : theme.text;
 
-        const QFont f = KiteTheme::pixelFont(theme.searchFontFamily, px, weight);
+        const QFont f = KiteTheme::pixelFont(theme.sansFontFamily, px, weight);
         auto *rt = new RichTextBlock(f, col, theme, linkCb, this);
         rt->setInlineMarkdown(rawText, theme, col, std::max(11, px - 2), 130.0, Qt::AlignLeft);
         lay->addWidget(rt);
@@ -456,7 +456,7 @@ public:
         auto *copyBtn = new QPushButton(QStringLiteral("Copy"), hdr);
         copyBtn->setFocusPolicy(Qt::NoFocus);
         copyBtn->setCursor(Qt::PointingHandCursor);
-        copyBtn->setFont(KiteTheme::pixelFont(theme.searchFontFamily, 11, QFont::DemiBold));
+        copyBtn->setFont(KiteTheme::pixelFont(theme.sansFontFamily, 11, QFont::DemiBold));
 
         const QString normalCss = QStringLiteral(
             "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 2px 10px; min-height: 20px; }"
@@ -574,12 +574,12 @@ public:
 
         if (!title.isEmpty()) {
             auto *tLbl = new QLabel(title, this);
-            tLbl->setFont(KiteTheme::pixelFont(theme.searchFontFamily, 12, QFont::Bold));
+            tLbl->setFont(KiteTheme::pixelFont(theme.sansFontFamily, 12, QFont::Bold));
             tLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_barColor.name()));
             lay->addWidget(tLbl);
         }
 
-        const QFont qf = KiteTheme::pixelFont(theme.searchFontFamily, 13, QFont::Normal);
+        const QFont qf = KiteTheme::pixelFont(theme.sansFontFamily, 13, QFont::Normal);
         const QColor qcol = KiteTheme::withAlpha(theme.text, 0.86);
         auto *rt = new RichTextBlock(qf, qcol, theme, linkCb, this);
         rt->setInlineMarkdown(block.text, theme, qcol, 11, 152.0, Qt::AlignLeft);
@@ -687,7 +687,7 @@ public:
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(6);
 
-        const QFont bodyFont = KiteTheme::pixelFont(theme.searchFontFamily, 14, QFont::Normal);
+        const QFont bodyFont = KiteTheme::pixelFont(theme.sansFontFamily, 14, QFont::Normal);
         const QColor bodyCol = KiteTheme::withAlpha(theme.text, 0.90);
 
         for (const auto &it : block.listItems) {
@@ -745,8 +745,8 @@ public:
             return Qt::AlignLeft;
         };
 
-        const QFont hdrFont = KiteTheme::pixelFont(theme.searchFontFamily, 13, QFont::Bold);
-        const QFont cellFont = KiteTheme::pixelFont(theme.searchFontFamily, 13, QFont::Normal);
+        const QFont hdrFont = KiteTheme::pixelFont(theme.sansFontFamily, 13, QFont::Bold);
+        const QFont cellFont = KiteTheme::pixelFont(theme.sansFontFamily, 13, QFont::Normal);
         const QColor hdrCol = theme.text;
         const QColor cellCol = KiteTheme::withAlpha(theme.text, 0.89);
 
@@ -979,7 +979,7 @@ void MarkdownView::buildUi()
 void MarkdownView::applyTheme(const KiteTheme &theme)
 {
     m_theme = theme;
-    setFont(KiteTheme::pixelFont(theme.searchFontFamily, 14, QFont::Normal));
+    setFont(KiteTheme::pixelFont(theme.sansFontFamily, 14, QFont::Normal));
 
     m_scrollArea->setStyleSheet(QStringLiteral(
         "QScrollArea { background: transparent; border: none; }"
@@ -1021,7 +1021,7 @@ void MarkdownView::updateToolbarStyles()
     m_contextLbl->setFont(KiteTheme::pixelFont(m_theme.resFontFamily, 12, QFont::Medium));
     m_contextLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(m_theme.text.name()));
 
-    m_sectionLbl->setFont(KiteTheme::pixelFont(m_theme.searchFontFamily, 12, QFont::Normal));
+    m_sectionLbl->setFont(KiteTheme::pixelFont(m_theme.sansFontFamily, 12, QFont::Normal));
     m_sectionLbl->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
                                     .arg(KiteTheme::withAlpha(m_theme.muted, 0.85).name(QColor::HexArgb)));
 
@@ -1082,7 +1082,7 @@ void MarkdownView::rebuildDocumentWidgets()
     auto linkHandler = [this](const QString &href) { handleLinkActivated(href); };
     auto copiedHandler = [this](const QString &preview) { emit copiedText(preview); };
 
-    const QFont paraFont = KiteTheme::pixelFont(m_theme.searchFontFamily, 14, QFont::Normal);
+    const QFont paraFont = KiteTheme::pixelFont(m_theme.sansFontFamily, 14, QFont::Normal);
     const QColor paraCol = KiteTheme::withAlpha(m_theme.text, 0.90);
 
     for (const auto &b : m_doc.blocks) {
@@ -1208,7 +1208,7 @@ void MarkdownView::updateOutlineHighlight()
         const bool isActive = (i == active);
 
         btn->setFont(KiteTheme::pixelFont(
-            m_theme.searchFontFamily,
+            m_theme.sansFontFamily,
             lvl == 1 ? 12 : 11,
             (isActive || lvl == 1) ? QFont::DemiBold : QFont::Normal));
 

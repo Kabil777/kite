@@ -16,9 +16,12 @@ struct KiteTheme {
     double winOpacity = 0.92;
     bool winBlur = true;
 
+    QString sansFontFamily = QStringLiteral("Adwaita Sans");
+    QString monoFontFamily = QStringLiteral("JetBrainsMono Nerd Font");
+
     int searchHeight = 72;
     int searchPadding = 18;
-    QString searchFontFamily = QStringLiteral("Adwaita Sans");
+    QString searchFontFamily = QStringLiteral("JetBrainsMono Nerd Font");
     int searchFontSize = 20;
     QString searchPlaceholder = QStringLiteral("Search for apps and commands…");
 
@@ -110,10 +113,17 @@ struct KiteTheme {
         t.winOpacity = w.value(QStringLiteral("opacity")).toDouble(0.92);
         t.winBlur = w.value(QStringLiteral("blur")).toBool(true);
 
+        const QJsonObject f = root.value(QStringLiteral("fonts")).toObject();
+        t.sansFontFamily = f.value(QStringLiteral("sans")).toString(QStringLiteral("Adwaita Sans"));
+        if (t.sansFontFamily.trimmed().isEmpty()) t.sansFontFamily = QStringLiteral("Adwaita Sans");
+        t.monoFontFamily = f.value(QStringLiteral("mono")).toString(QStringLiteral("JetBrainsMono Nerd Font"));
+        if (t.monoFontFamily.trimmed().isEmpty()) t.monoFontFamily = QStringLiteral("JetBrainsMono Nerd Font");
+
         const QJsonObject s = root.value(QStringLiteral("search")).toObject();
         t.searchHeight = s.value(QStringLiteral("height")).toInt(72);
         t.searchPadding = s.value(QStringLiteral("padding")).toInt(18);
-        t.searchFontFamily = s.value(QStringLiteral("font_family")).toString(QStringLiteral("Adwaita Sans"));
+        t.searchFontFamily = s.value(QStringLiteral("font_family")).toString(t.monoFontFamily);
+        if (t.searchFontFamily.trimmed().isEmpty()) t.searchFontFamily = t.monoFontFamily;
         t.searchFontSize = s.value(QStringLiteral("font_size")).toInt(20);
         t.searchPlaceholder = s.value(QStringLiteral("placeholder")).toString(t.searchPlaceholder);
 
@@ -123,7 +133,8 @@ struct KiteTheme {
         t.resPadding = r.value(QStringLiteral("padding")).toInt(12);
         t.resGap = r.value(QStringLiteral("gap")).toInt(0);
         t.resLimit = r.value(QStringLiteral("limit")).toInt(60);
-        t.resFontFamily = r.value(QStringLiteral("font_family")).toString(QStringLiteral("JetBrainsMono Nerd Font"));
+        t.resFontFamily = r.value(QStringLiteral("font_family")).toString(t.monoFontFamily);
+        if (t.resFontFamily.trimmed().isEmpty()) t.resFontFamily = t.monoFontFamily;
         t.resFontSize = r.value(QStringLiteral("font_size")).toInt(16);
 
         const QJsonObject ic = root.value(QStringLiteral("icons")).toObject();

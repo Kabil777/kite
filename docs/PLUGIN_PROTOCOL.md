@@ -36,6 +36,34 @@ All interactive plugins run as child processes speaking one of the two wire prot
 2. **`"command"`** (string or `[cmd, ...args]`):
    Spawns a persistent child process speaking **JSON-RPC 2.0** (`initialize`, `search`, `handle_event`) for compatibility with JSON-RPC child workers.
 
+### Inline Root-Search Providers (`"plugin_type"` & `"inline"`)
+Every plugin opens as a **Command** view (via command list, prefix, or shortcut). Plugins with `"inline"` triggers have type **`Command + Inline`** (`"plugin_type": "command+inline"`) and also respond inline in root search when typed input matches declarative predicates—only plugins whose triggers match are woken up:
+
+```json
+{
+  "plugin_type": "command+inline",
+  "inline": {
+    "enabled": true,
+    "priority": 100,
+    "min_chars": 2,
+    "debounce_ms": 40,
+    "triggers": {
+      "require_digit": false,
+      "starts_with": ["b64:", "jwt:"],
+      "contains_any": ["+", "-", "*", "/", "^", "%", "=", "$"],
+      "keywords": ["usd", "inr", "contrast"],
+      "digit_with_any": [" in ", " to ", "usd", "px"]
+    }
+  }
+}
+```
+- Matching plugins are fanned out concurrently with a bounded per-worker deadline (`search.inline.timeout_ms`, default `250ms`), and only the **single highest-priority** plugin returning non-empty results answers the root query (with optional `"expression"` on result rows for native math/card rendering).
+- Configure conflict resolution and behavior in `~/.config/kite/config.yaml`:
+  - `search.inline.enabled`: global enable/disable for inline root queries.
+  - `search.inline.provider`: pin one **`Command + Inline`** plugin ID so no other plugin runs inline.
+  - `search.inline.priority`: ordered list of plugin IDs to break overlaps deterministically without editing plugin files.
+  - `plugins.<id>.inline: false` / `plugins.<id>.inline_priority`: per-plugin overrides.
+
 ---
 
 ## 2. NDJSON Protocol (`"entrypoint"`)
@@ -45,6 +73,10 @@ All interactive plugins run as child processes speaking one of the two wire prot
 - **Search**:
   ```json
   {"op": "search", "query": "pods", "settings": {"namespace": "prod"}}
+  ```
+- **Inline** (sent when root input matches `"inline.triggers"`):
+  ```json
+  {"op": "inline", "query": "10$ in inr", "settings": {"base_currency": "INR"}}
   ```
 - **Event** (result activation, filter selection, menu action, or interactive `Node` event):
   ```json
