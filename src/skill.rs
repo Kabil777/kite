@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_SKILL_REPO_URL: &str = "https://github.com/Kabil777/kite";
+pub const DEFAULT_BUNDLED_SKILL: &str = "kite-plugin";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillInfo {

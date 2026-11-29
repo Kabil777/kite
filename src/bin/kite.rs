@@ -52,10 +52,10 @@ USAGE:
 
   kite skill list [--local] [--dir <path>]
                               List installed AI agent skills
-  kite skill install <name|path|gh:owner/repo[#subpath]> [--local] [--dir <path>] [--remote]
-                              Install an Agent Skill (defaults to ~/.agents/skills)
-  kite skill uninstall <name> [--local] [--dir <path>]
-                              Remove an installed Agent Skill
+  kite skill install [name|path|gh:owner/repo[#subpath]] [--local] [--dir <path>] [--remote]
+                              Install KITE's bundled 'kite-plugin' skill (default) or another Agent Skill
+  kite skill uninstall [name] [--local] [--dir <path>]
+                              Remove 'kite-plugin' (default) or a named Agent Skill
   kite skill path [name] [--local] [--dir <path>]
                               Print skills directory or installed skill path
 "#
@@ -1438,18 +1438,13 @@ fn handle_skill(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "install" | "add" => {
-            let target = pos.ok_or_else(|| {
-                "Usage: kite skill install <name|path|gh:owner/repo[#subpath]> [--local] [--dir <path>] [--remote]"
-                    .to_string()
-            })?;
+            let target = pos.unwrap_or_else(|| skill::DEFAULT_BUNDLED_SKILL.to_string());
             let info = skill::install_skill(&target, local, custom_path, remote_only)?;
             println!("Installed skill '{}' ({}) -> {}", info.name, info.scope, info.path.display());
             Ok(())
         }
         "uninstall" | "remove" | "rm" => {
-            let name = pos.ok_or_else(|| {
-                "Usage: kite skill uninstall <name> [--local] [--dir <path>]".to_string()
-            })?;
+            let name = pos.unwrap_or_else(|| skill::DEFAULT_BUNDLED_SKILL.to_string());
             let removed = skill::uninstall_skill(&name, local, custom_path)?;
             println!("Removed skill '{}' from {}", name, removed.display());
             Ok(())

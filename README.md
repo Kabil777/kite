@@ -209,7 +209,7 @@ kite plugin install ./my-plugin --build
 
 **Or build with an AI Coding Agent (`kite-plugin` Skill):**
 ```sh
-kite skill install kite-plugin          # installs to ~/.agents/skills/kite-plugin (add --local for ./.agents/skills)
+kite skill install                      # installs bundled kite-plugin to ~/.agents/skills/kite-plugin (add --local for ./.agents/skills)
 ```
 
 See **[CLI Reference](docs/cli-refrence.md)**, **[Plugin Protocol v2](docs/PLUGIN_PROTOCOL.md)**, [JSON Schema](docs/kite-plugin-v2.schema.json), [`examples/`](examples/), and [Kabil777/kite_plugins](https://github.com/Kabil777/kite_plugins) (including its [Contributing Guide](https://github.com/Kabil777/kite_plugins/blob/main/CONTRIBUTING.md)).

@@ -158,8 +158,8 @@ Skills follow the open `SKILL.md` standard and install by default into `~/.agent
 | Command | Alias | Description |
 | --- | --- | --- |
 | `kite skill list [--local] [--dir <path>]` | `ls` | List installed skills (global `~/.agents/skills` and local `./.agents/skills`) |
-| `kite skill install <target> [flags]` | `add` | Install a bundled skill (`kite-plugin`), local directory, or Git repo (`gh:owner/repo#skills/<name>`) |
-| `kite skill uninstall <name> [--local] [--dir <path>]` | `remove`, `rm` | Remove an installed skill |
+| `kite skill install [target] [flags]` | `add` | Install KITE's bundled `kite-plugin` skill (default when omitted), local dir, or Git repo |
+| `kite skill uninstall [name] [--local] [--dir <path>]` | `remove`, `rm` | Remove `kite-plugin` (default) or a named installed skill |
 | `kite skill path [name] [--local] [--dir <path>]` | — | Print the skills directory or installed skill path |
 
 ### `kite skill install` Flags
