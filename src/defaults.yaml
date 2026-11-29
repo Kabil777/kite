@@ -87,7 +87,9 @@ ranking:
   # Stores only queries used to launch apps/built-in commands, never tool contents.
   learn_queries: true
 # Ordered result IDs; discover IDs with Ctrl+K → Copy Result ID.
-favorites: []
+# Favorites toggled inside kite-shell are stored in ~/.local/state/kite/favorites.sqlite.
+# Optional manual fallback list:
+# favorites: []
 aliases: []
 # aliases:
 #   - {id: 'cmd:clipboard', alias: cb}
